@@ -2,16 +2,35 @@ import asyncio
 import inspect
 from typing import Any, Callable, Dict, List, Optional
 
+from synapse.tools.dynamic import ToolContext
+
 class ToolRegistry:
     def __init__(self) -> None:
         self.tools: Dict[str, Callable[..., Any]] = {}
         self.tool_descriptions: Dict[str, str] = {}
+        self.tool_categories: Dict[str, str] = {}
+        self.context: Optional[ToolContext] = None
         self.before_execute: Optional[Callable[[str, Dict[str, Any]], Any]] = None
 
-    def register(self, func: Callable[..., Any], description: Optional[str] = None) -> Callable[..., Any]:
+    def register(
+        self,
+        func: Callable[..., Any],
+        description: Optional[str] = None,
+        category: Optional[str] = None,
+    ) -> Callable[..., Any]:
         self.tools[func.__name__] = func
-        self.tool_descriptions[func.__name__] = description or func.__doc__ or ""
+        self.tool_descriptions[func.__name__] = (
+            description or getattr(func, "_synapse_description", None) or func.__doc__ or ""
+        )
+        self.tool_categories[func.__name__] = (
+            category or getattr(func, "_synapse_category", "custom")
+        )
         return func
+
+    def unregister(self, name: str) -> None:
+        self.tools.pop(name, None)
+        self.tool_descriptions.pop(name, None)
+        self.tool_categories.pop(name, None)
 
     def register_builtins(self, toolkits: List[str]) -> None:
         import importlib
@@ -38,10 +57,17 @@ class ToolRegistry:
             elif guard is False:
                 raise PermissionError(f"Execution of tool '{name}' was denied.")
         func = self.tools[name]
+        # Auto-inject ToolContext if the tool declares a ToolContext-annotated parameter
+        sig = inspect.signature(func)
+        call_kwargs = dict(kwargs)
+        for param_name, param in sig.parameters.items():
+            if param.annotation is ToolContext and param_name not in call_kwargs:
+                call_kwargs[param_name] = self.context
+
         if inspect.iscoroutinefunction(func):
-            return await func(**kwargs)
+            return await func(**call_kwargs)
         else:
-            return await asyncio.to_thread(func, **kwargs)
+            return await asyncio.to_thread(func, **call_kwargs)
 
     async def execute_tool(self, name: str, arguments: dict) -> Any:
         try:
@@ -57,8 +83,11 @@ class ToolRegistry:
             properties = {}
             required = []
             for param_name, param in sig.parameters.items():
+                if param.annotation is ToolContext:
+                    continue
                 param_type = "string"  # default
                 if param.annotation is int: param_type = "integer"
+                elif param.annotation is float: param_type = "number"
                 elif param.annotation is bool: param_type = "boolean"
                 
                 properties[param_name] = {"type": param_type}

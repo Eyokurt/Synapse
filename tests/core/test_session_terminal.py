@@ -44,3 +44,22 @@ async def test_agent_session_event_bus_terminal_stream(tmp_path):
         assert res.exit_code == 0
         assert [c.line for c in streamed] == ["line1", "line2"]
         assert all(c.session_id == "ide-1" for c in streamed)
+
+
+@pytest.mark.asyncio
+async def test_agent_session_token_streaming(tmp_path):
+    tokens: list[str] = []
+
+    async with AgentSession(
+        llm=MockAdapter(mock_response="streamed hello"),
+        session_id="stream-1",
+        cwd=str(tmp_path),
+    ) as session:
+        async def on_tok(tok: str):
+            tokens.append(tok)
+
+        session.event_bus.subscribe("on_token", on_tok)
+        collected = [t async for t in session.chat_stream("hi")]
+
+        assert "".join(collected) == "streamed hello"
+        assert tokens == collected

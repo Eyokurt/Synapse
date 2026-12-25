@@ -231,6 +231,7 @@ class PermissionPolicy:
         tool_name: str,
         args: Dict[str, Any],
         cwd: str,
+        category_override: Optional[str] = None,
     ) -> Tuple[bool, str]:
         profile = self.config.get_active_profile()
         profile_name = self.config.profile_name
@@ -238,7 +239,11 @@ class PermissionPolicy:
         if tool_name in self.config.disabled_tools:
             return False, f"Tool '{tool_name}' is disabled by security policy."
 
-        category = self._tool_category(tool_name)
+        category = (
+            category_override
+            if category_override and category_override != "custom"
+            else self._tool_category(tool_name)
+        )
         if category == "read" and not profile.allow_read:
             return False, f"Tool '{tool_name}' is not allowed in profile '{profile_name}'."
         if category == "write" and not profile.allow_write:

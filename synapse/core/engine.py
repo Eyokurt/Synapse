@@ -4,7 +4,7 @@ from synapse.core.memory import Memory
 from synapse.core.event_bus import EventBus
 from synapse.tools.registry import ToolRegistry
 from synapse.llm.base import BaseLLMAdapter
-from typing import Optional, Tuple
+from typing import AsyncIterator, Optional, Tuple
 import numpy as np
 
 try:
@@ -56,6 +56,21 @@ class AgentEngine:
         await self.event_bus.emit("on_response", response_text)
         
         return response_text
+
+    async def process_stream(self, user_input: str) -> AsyncIterator[str]:
+        """Stream response tokens live, emitting `on_token` for each chunk and `on_response` on completion."""
+        self.memory.add_message("user", user_input)
+        messages = self.memory.get_messages()
+
+        chunks = []
+        async for token in self.llm.generate_stream(messages=messages):
+            chunks.append(token)
+            await self.event_bus.emit("on_token", token)
+            yield token
+
+        full_text = "".join(chunks)
+        self.memory.add_message("assistant", full_text)
+        await self.event_bus.emit("on_response", full_text)
 
     async def process_audio(self, audio_data: np.ndarray, sample_rate: int, agentic_mode: bool = False) -> Tuple[str, str, Optional[Tuple[int, np.ndarray]]]:
         """
