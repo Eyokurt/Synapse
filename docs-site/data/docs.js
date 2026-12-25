@@ -460,11 +460,27 @@ window.SYNAPSE_DOCS = {
         },
         {
           type: "h2",
-          text: "Structured Approval API & Telemetry"
+          text: "Async Multi-Agent Runtime, Mailbox & Config-Driven Model Selection"
         },
         {
           type: "p",
-          text: "Host applications (IDE, Web, Mobile, CLI) can integrate human-in-the-loop authorization via `approval_handler(ApprovalRequest) -> ApprovalDecision(action=ApprovalAction.ALLOW_ONCE | ALLOW_SESSION | ALLOW_ALWAYS | DENY)` with configurable `approval_timeout_sec` and `on_approval_requested` / `on_approval_resolved` events. Every `AgentEngine` turn emits `on_telemetry` with `latency_ms`, `ttft_ms`, token `usage`, and per-tool timings."
+          text: "Launch parallel non-blocking subagents with `await session.spawn_background_subagent(task, role=..., model=\"fast\", permission_level=\"read_only\")`. The parent continues immediately while subagents run; inspect live status and conversation logs via `list_subagents()`, `get_subagent_status(id)`, `get_subagent_messages(id)`, or send follow-up/peer messages via `AgentBroker` (`send_agent_message()`). Configure allowed model aliases in `config.json -> synapse.models` and `allowed_subagent_models`."
+        },
+        {
+          type: "h2",
+          text: "Shared Blackboard, Background Tasks & Unified Event Stream"
+        },
+        {
+          type: "p",
+          text: "Share structured state across parent and subagents via `session.blackboard` (`set_state`, `get_state`, `watch`, `snapshot`/`restore`). Run non-blocking shell jobs via `await session.start_background_command(...)` with automatic inbox completion notifications. For IDE, WebSocket, or SSE integrations, consume every event from a single generator: `async for ev in session.stream_events(output_format=\"raw\" | \"dict\" | \"jsonl\" | \"sse\"): ...`."
+        },
+        {
+          type: "h2",
+          text: "Structured Output, Checkpoints, Middleware & BudgetGuard"
+        },
+        {
+          type: "p",
+          text: "Enforce Pydantic schemas with automatic repair retries via `await session.chat_structured(prompt, MyModel)`. Save and rewind conversation + blackboard state with `cid = session.checkpoint()` and `await session.rewind(cid)`. Attach cross-cutting hooks (`before_llm_call`, `after_llm_call`, `before_tool_result`, `on_error`) on `session.middleware`, and enforce token/tool/cost ceilings via `SynapseConfig.budget_max_tokens`, `budget_max_tool_calls`, and `budget_max_cost_usd`."
         }
       ]
     },
@@ -492,6 +508,13 @@ window.SYNAPSE_DOCS = {
             ["llm_retry_base_delay_sec", "float", "0.5", "Initial exponential backoff delay (seconds) between LLM retries."],
             ["llm_retry_backoff_multiplier", "float", "2.0", "Exponential multiplier for retry backoff."],
             ["llm_fallback_enabled", "bool", "True", "Enable failover to backup adapters in FallbackLLMAdapter."],
+            ["models", "Dict[str, Dict]", "{}", "Named model/provider catalog configurable in config.json."],
+            ["allowed_subagent_models", "List[str]", "[]", "Allowlist of model aliases parent agents may select for subagents."],
+            ["subagent_auto_wake", "bool", "False", "Automatically trigger a parent turn when a background subagent completes."],
+            ["structured_output_max_retries", "int", "1", "Automatic JSON/schema repair retries for chat_structured()."],
+            ["budget_max_tokens", "Optional[int]", "None", "Maximum cumulative tokens per session before BudgetExceededError."],
+            ["budget_max_tool_calls", "Optional[int]", "None", "Maximum tool calls per session before BudgetExceededError."],
+            ["budget_max_cost_usd", "Optional[float]", "None", "Maximum estimated USD spend per session before BudgetExceededError."],
             ["audio_sample_rate", "int", "16000", "Target audio sample rate (Hz) for streamer, VAD, and KWS."],
             ["audio_chunk_duration_ms", "int", "32", "Audio chunk duration in ms (512 samples @ 16 kHz)."],
             ["audio_input_device", "Optional[int]", "None", "Optional sounddevice input device index."],
