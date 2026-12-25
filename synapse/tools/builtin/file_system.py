@@ -2,8 +2,16 @@ import os
 from typing import List, Optional
 
 from synapse.config import default_config
+from synapse.tools.dynamic import ToolContext
 
-def read_file(filepath: str) -> str:
+
+def _resolve_path(raw_path: str, ctx: Optional[ToolContext]) -> str:
+    if ctx is not None and ctx.cwd and not os.path.isabs(raw_path):
+        return os.path.abspath(os.path.join(ctx.cwd, raw_path))
+    return raw_path
+
+
+def read_file(filepath: str, ctx: ToolContext = None) -> str:
     """Reads and returns the content of a file.
 
     Args:
@@ -12,10 +20,12 @@ def read_file(filepath: str) -> str:
     Returns:
         The content of the file as a string.
     """
-    with open(filepath, 'r', encoding='utf-8') as f:
+    resolved = _resolve_path(filepath, ctx)
+    with open(resolved, "r", encoding="utf-8") as f:
         return f.read()
 
-def write_file(filepath: str, content: str) -> str:
+
+def write_file(filepath: str, content: str, ctx: ToolContext = None) -> str:
     """Writes content to a file. Overwrites the file if it exists.
 
     Args:
@@ -25,23 +35,29 @@ def write_file(filepath: str, content: str) -> str:
     Returns:
         A success message indicating the file was written.
     """
-    with open(filepath, 'w', encoding='utf-8') as f:
+    resolved = _resolve_path(filepath, ctx)
+    parent = os.path.dirname(resolved)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(resolved, "w", encoding="utf-8") as f:
         f.write(content)
     return f"Successfully wrote to {filepath}"
 
-def list_directory(path: str) -> List[str]:
+
+def list_directory(path: str = ".", ctx: ToolContext = None) -> List[str]:
     """Returns a list of files and directories in the specified path.
 
     Args:
-        path: The path of the directory to list.
+        path: The path of the directory to list. Defaults to '.'.
 
     Returns:
         A list of names of files and directories.
     """
-    return os.listdir(path)
+    resolved = _resolve_path(path, ctx)
+    return os.listdir(resolved)
 
 
-def edit_file(filepath: str, target: str, replacement: str) -> str:
+def edit_file(filepath: str, target: str, replacement: str, ctx: ToolContext = None) -> str:
     """Replaces an exact target substring in a file with replacement text.
 
     Args:
@@ -52,18 +68,24 @@ def edit_file(filepath: str, target: str, replacement: str) -> str:
     Returns:
         A summary message indicating how many occurrences were replaced.
     """
-    with open(filepath, "r", encoding="utf-8") as f:
+    resolved = _resolve_path(filepath, ctx)
+    with open(resolved, "r", encoding="utf-8") as f:
         content = f.read()
     count = content.count(target)
     if count == 0:
         return f"Error: target text not found in {filepath}"
     updated = content.replace(target, replacement)
-    with open(filepath, "w", encoding="utf-8") as f:
+    with open(resolved, "w", encoding="utf-8") as f:
         f.write(updated)
     return f"Successfully replaced {count} occurrence(s) in {filepath}"
 
 
-def grep_search(pattern: str, path: str = ".", max_results: Optional[int] = None) -> str:
+def grep_search(
+    pattern: str,
+    path: str = ".",
+    max_results: Optional[int] = None,
+    ctx: ToolContext = None,
+) -> str:
     """Searches for a case-insensitive text pattern across files in a directory.
 
     Args:
@@ -74,16 +96,17 @@ def grep_search(pattern: str, path: str = ".", max_results: Optional[int] = None
     Returns:
         Formatted matching lines as 'filepath:line_no: line'.
     """
+    resolved = _resolve_path(path, ctx)
     limit = max_results or default_config.fs_default_max_results
     needle = pattern.lower()
     matches: List[str] = []
     skip_dirs = set(default_config.fs_skip_dirs)
 
-    if os.path.isfile(path):
-        files_to_scan = [path]
+    if os.path.isfile(resolved):
+        files_to_scan = [resolved]
     else:
         files_to_scan = []
-        for root, dirs, files in os.walk(path):
+        for root, dirs, files in os.walk(resolved):
             dirs[:] = [d for d in dirs if d not in skip_dirs]
             for name in files:
                 files_to_scan.append(os.path.join(root, name))
@@ -102,7 +125,12 @@ def grep_search(pattern: str, path: str = ".", max_results: Optional[int] = None
     return "\n".join(matches) if matches else f"No matches found for '{pattern}' in {path}"
 
 
-def find_files(name_pattern: str, path: str = ".", max_results: Optional[int] = None) -> List[str]:
+def find_files(
+    name_pattern: str,
+    path: str = ".",
+    max_results: Optional[int] = None,
+    ctx: ToolContext = None,
+) -> List[str]:
     """Finds files whose names contain name_pattern (case-insensitive).
 
     Args:
@@ -113,12 +141,13 @@ def find_files(name_pattern: str, path: str = ".", max_results: Optional[int] = 
     Returns:
         List of matching file paths.
     """
+    resolved = _resolve_path(path, ctx)
     limit = max_results or default_config.fs_default_max_results
     needle = name_pattern.lower()
     results: List[str] = []
     skip_dirs = set(default_config.fs_skip_dirs)
 
-    for root, dirs, files in os.walk(path):
+    for root, dirs, files in os.walk(resolved):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for name in files:
             if needle in name.lower():

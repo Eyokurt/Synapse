@@ -155,3 +155,32 @@ async def test_telemetry_events_for_agentic_and_stream(tmp_path):
     assert stream_tel["mode"] == "stream"
     assert stream_tel["ttft_ms"] >= 0
     assert stream_tel["latency_ms"] >= stream_tel["ttft_ms"]
+
+
+@pytest.mark.asyncio
+async def test_filesystem_builtins_respect_session_cwd_isolation(tmp_path):
+    ws = tmp_path / "isolated_ws"
+    ws.mkdir()
+
+    async with AgentSession(
+        llm=TelemetryMockLLM(),
+        cwd=str(ws),
+        permission_level=PermissionLevel.WORKSPACE_SAFE,
+        builtins=["file_system"],
+        enable_terminal_tool=False,
+    ) as session:
+        # Relative write_file must land inside session.cwd, NOT process cwd
+        await session.registry.execute("write_file", filepath="hello.txt", content="isolated")
+        assert (ws / "hello.txt").read_text(encoding="utf-8") == "isolated"
+
+        entries = await session.registry.execute("list_directory", path=".")
+        assert entries == ["hello.txt"]
+
+        await session.registry.execute("edit_file", filepath="hello.txt", target="isolated", replacement="updated")
+        content = await session.registry.execute("read_file", filepath="hello.txt")
+        assert content == "updated"
+
+        # ToolContext must stay hidden from LLM JSON schemas
+        schemas = {s["function"]["name"]: s["function"] for s in session.registry.get_schemas()}
+        assert "ctx" not in schemas["write_file"]["parameters"]["properties"]
+
