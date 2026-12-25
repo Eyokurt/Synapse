@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Synapse Framework documentation: architecture, API reference, configuration, and guides.">
+  <title>Synapse Framework Documentation</title>
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('synapse-docs-theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var theme = stored === 'dark' || stored === 'light' ? stored : (prefersDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <button
+          type="button"
+          id="mobile-menu-btn"
+          class="icon-btn mobile-only"
+          aria-label="Open navigation menu"
+          aria-expanded="false"
+          aria-controls="sidebar"
+        >
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+        </button>
+
+        <a href="#" id="brand-link" class="brand" aria-label="Synapse Framework Documentation Home">
+          <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="6" r="2.5"></circle>
+            <circle cx="18" cy="6" r="2.5"></circle>
+            <circle cx="12" cy="18" r="2.5"></circle>
+            <path d="M8.2 7.2L11 15.8"></path>
+            <path d="M15.8 7.2L13 15.8"></path>
+            <path d="M8.5 6h7"></path>
+          </svg>
+          <span class="brand-name">Synapse</span>
+          <span id="version-badge" class="version-badge" aria-label="Documentation version">v0.1.0</span>
+        </a>
+      </div>
+
+      <div class="topbar-center">
+        <div class="search-box" role="search">
+          <label for="docs-search" class="sr-only">Search documentation</label>
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="20" y1="20" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            type="search"
+            id="docs-search"
+            class="search-input"
+            placeholder="Filter sections, APIs, or config..."
+            autocomplete="off"
+            spellcheck="false"
+            aria-describedby="search-shortcut-hint"
+          >
+          <button
+            type="button"
+            id="search-clear-btn"
+            class="search-clear-btn"
+            aria-label="Clear search"
+            hidden
+          >
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+          <kbd id="search-shortcut-hint" class="search-kbd" aria-hidden="true">/</kbd>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          type="button"
+          id="theme-toggle-btn"
+          class="icon-btn"
+          aria-label="Switch color theme"
+          aria-pressed="false"
+        >
+          <svg class="icon icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <line x1="12" y1="2" x2="12" y2="4"></line>
+            <line x1="12" y1="20" x2="12" y2="22"></line>
+            <line x1="4.93" y1="4.93" x2="6.34" y2="6.34"></line>
+            <line x1="17.66" y1="17.66" x2="19.07" y2="19.07"></line>
+            <line x1="2" y1="12" x2="4" y2="12"></line>
+            <line x1="20" y1="12" x2="22" y2="12"></line>
+            <line x1="4.93" y1="19.07" x2="6.34" y2="17.66"></line>
+            <line x1="17.66" y1="6.34" x2="19.07" y2="4.93"></line>
+          </svg>
+          <svg class="icon icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+  <div class="layout">
+    <aside id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="sidebar-mobile-header mobile-only">
+        <span class="sidebar-mobile-title">Documentation</span>
+        <button type="button" id="mobile-close-btn" class="icon-btn" aria-label="Close navigation menu">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Sections">
+        <div class="sidebar-skeleton" aria-hidden="true">
+          <div class="skeleton-line skeleton-short"></div>
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line skeleton-short" style="margin-top: 1.5rem;"></div>
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line"></div>
+        </div>
+      </nav>
+    </aside>
+
+    <main id="main-content" class="main-content" tabindex="-1">
+      <div id="state-loading" class="doc-container" aria-live="polite" aria-busy="true">
+        <div class="skeleton-line skeleton-kicker"></div>
+        <div class="skeleton-line skeleton-title"></div>
+        <div class="skeleton-line skeleton-lead"></div>
+        <div class="skeleton-line skeleton-lead-short"></div>
+        <div class="skeleton-block"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line skeleton-short"></div>
+      </div>
+
+      <div id="state-error" class="doc-container state-panel" role="alert" hidden>
+        <div class="state-icon-wrap state-icon-error" aria-hidden="true">
+          <svg class="icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+        </div>
+        <h1 class="state-title">Unable to load documentation</h1>
+        <p id="error-message" class="state-description">
+          The documentation payload (<code>data/docs.js</code>) could not be loaded or is unavailable.
+        </p>
+        <div class="state-actions">
+          <button type="button" id="retry-load-btn" class="btn-primary">
+            <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+            <span>Retry</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="state-empty" class="doc-container state-panel" role="status" aria-live="polite" hidden>
+        <div class="state-icon-wrap" aria-hidden="true">
+          <svg class="icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="20" y1="20" x2="16.65" y2="16.65"></line>
+          </svg>
+        </div>
+        <h1 class="state-title">No matching documentation</h1>
+        <p id="empty-search-description" class="state-description">
+          No sections matched your search query. Try a different keyword or clear the filter.
+        </p>
+        <div class="state-actions">
+          <button type="button" id="empty-clear-btn" class="btn-secondary">Clear search</button>
+        </div>
+      </div>
+
+      <article id="doc-article" class="doc-container" hidden>
+        <header class="doc-header">
+          <p id="doc-group" class="doc-kicker"></p>
+          <h1 id="doc-title" class="doc-title"></h1>
+          <p id="doc-summary" class="doc-summary"></p>
+        </header>
+
+        <div id="doc-body" class="doc-body"></div>
+
+        <nav id="doc-pager" class="doc-pager" aria-label="Section pagination"></nav>
+      </article>
+    </main>
+
+    <aside id="toc-aside" class="toc-aside" aria-label="On this page">
+      <div class="toc-inner">
+        <p class="toc-heading">On this page</p>
+        <nav id="toc-nav" class="toc-nav" aria-label="Table of contents"></nav>
+      </div>
+    </aside>
+  </div>
+
+  <script src="data/docs.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
