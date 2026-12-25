@@ -13,15 +13,14 @@ jobs:
   deploy:
     runs-on: [self-hosted, synapse-docs]
     steps:
-      - name: Checkout repository (full history for changelog)
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Generate Changelog from Git history
-        run: python3 scripts/generate_changelog.py --limit 80
-
-      - name: Publish static site to /var/www/synapse/current
+      - name: Build changelog & publish docs
         run: |
+          python3 scripts/generate_changelog.py --limit 80 > /dev/null
           mkdir -p /var/www/synapse/current
-          rsync -a --delete docs-site/ /var/www/synapse/current/
+          rsync -a --delete docs-site/ /var/www/synapse/current/ > /dev/null
+          echo "Docs updated and published."
