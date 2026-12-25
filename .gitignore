@@ -14,5 +14,6 @@ __pycache__/
 PROJECT_MEMORY.md
 TODO.md
 .synapse/
+.synapse_test_env/
 *.db
 *.wav
