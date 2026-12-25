@@ -23,3 +23,11 @@ class Memory:
 
     def clear(self) -> None:
         self._messages.clear()
+
+    def set_system_message(self, content: str) -> None:
+        """Update the first system message in-place, or prepend one if none exists."""
+        for msg in self._messages:
+            if msg.get("role") == "system":
+                msg["content"] = content
+                return
+        self._messages.insert(0, {"role": "system", "content": content})

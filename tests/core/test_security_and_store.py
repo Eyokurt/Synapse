@@ -109,3 +109,31 @@ async def test_custom_permission_profile_from_config_json(tmp_path):
         assert "Successfully wrote" in res
         with pytest.raises(PermissionError, match="docs_only"):
             await session.registry.execute("run_command", command="echo nope")
+
+
+@pytest.mark.asyncio
+async def test_dynamic_system_prompt_add_update_remove(tmp_path):
+    async with AgentSession(
+        llm=MockAdapter(mock_response="ok"),
+        session_id="dyn-prompt",
+        system_prompt="Base prompt.",
+        cwd=str(tmp_path),
+        data_dir=str(tmp_path / ".synapse"),
+    ) as session:
+        session.memory.add_message("user", "hello")
+        key = session.add_system_prompt("Always answer in JSON.", key="output_format")
+        assert key == "output_format"
+
+        msgs = session.memory.get_messages()
+        assert len(msgs) == 2
+        assert "Always answer in JSON." in msgs[0]["content"]
+        assert msgs[1]["content"] == "hello"
+
+        # Update same key in-place
+        session.add_system_prompt("Always answer in YAML.", key="output_format")
+        updated = session.memory.get_messages()[0]["content"]
+        assert "YAML" in updated and "JSON" not in updated
+
+        # Remove key
+        assert session.remove_system_prompt("output_format") is True
+        assert "YAML" not in session.memory.get_messages()[0]["content"]

@@ -9,6 +9,8 @@ class SQLiteMemory:
         self.session_id = session_id
         # Use check_same_thread=False to allow usage across different threads
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.conn.execute("PRAGMA journal_mode=WAL;")
+        self.conn.execute("PRAGMA busy_timeout=5000;")
         self._init_db()
 
     def _init_db(self):
@@ -88,3 +90,25 @@ class SQLiteMemory:
         cursor = self.conn.cursor()
         cursor.execute("DELETE FROM messages WHERE session_id = ?", (self.session_id,))
         self.conn.commit()
+
+    def set_system_message(self, content: str) -> None:
+        """Update the first system message for this session in-place, or insert one if none exists."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            SELECT id FROM messages
+            WHERE session_id = ? AND role = 'system'
+            ORDER BY timestamp ASC, id ASC LIMIT 1
+            """,
+            (self.session_id,),
+        )
+        row = cursor.fetchone()
+        if row:
+            cursor.execute("UPDATE messages SET content = ? WHERE id = ?", (content, row[0]))
+            self.conn.commit()
+        else:
+            self.add_message("system", content)
+
+    def close(self) -> None:
+        if self.conn:
+            self.conn.close()

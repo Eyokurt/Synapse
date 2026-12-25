@@ -1,10 +1,15 @@
 import os
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 
 from synapse.config import SynapseConfig
 from synapse.core.engine import AgentEngine
 from synapse.core.event_bus import EventBus
+from synapse.core.global_memory import (
+    GlobalMemoryStore,
+    MemoryCompactor,
+    SessionSummarizer,
+)
 from synapse.core.memory import Memory
 from synapse.core.persistent_memory import SQLiteMemory
 from synapse.core.security import (
@@ -15,6 +20,7 @@ from synapse.core.security import (
 )
 from synapse.core.store import SynapseStore
 from synapse.llm.base import BaseLLMAdapter
+from synapse.tools.dynamic import ToolContext
 from synapse.tools.registry import ToolRegistry
 from synapse.tools.terminal import SessionTerminal
 
@@ -47,6 +53,7 @@ class AgentSession:
         permission_level: Optional[PermissionLevel | str] = None,
         security_config: Optional[SecurityConfig] = None,
         approval_callback: Optional[ApprovalCallback] = None,
+        summarizer_llm: Optional[BaseLLMAdapter] = None,
         max_iterations: Optional[int] = None,
         config: Optional[SynapseConfig] = None,
     ) -> None:
@@ -93,16 +100,46 @@ class AgentSession:
         else:
             self.memory = Memory()
 
+        # Optional Global Long-Term Memory & Compactor
+        self.summarizer_llm = summarizer_llm or llm
+        self.global_memory: Optional[GlobalMemoryStore] = None
+        if self.store is not None and self.config.global_memory_enabled:
+            self.global_memory = GlobalMemoryStore(self.store.global_memory_db_path)
+
+        self.compactor: Optional[MemoryCompactor] = None
+        if self.config.memory_compaction_enabled:
+            compactor_prompt = None
+            if self.store is not None:
+                try:
+                    compactor_prompt = self.store.load_agent_prompt(self.config.compactor_agent_name)
+                except FileNotFoundError:
+                    compactor_prompt = None
+            self.compactor = MemoryCompactor(
+                llm=self.summarizer_llm,
+                threshold_messages=self.config.memory_compaction_threshold_messages,
+                keep_recent=self.config.memory_compaction_keep_recent,
+                system_prompt=compactor_prompt,
+            )
+
         # Build system prompt from agent_name + global/session skills (or explicit override)
         self._explicit_system_prompt = system_prompt
+        self._dynamic_prompt_sections: Dict[str, str] = {}
         self.skills: Dict[str, str] = {}
         composed_prompt = self._compose_system_prompt()
         if composed_prompt and not self.memory.get_messages():
             self.memory.add_message("system", composed_prompt)
 
         # Tools & security guard
-        if builtins:
-            self.registry.register_builtins(builtins)
+        effective_builtins = builtins
+        effective_terminal = enable_terminal_tool
+        if effective_builtins is None and self.store is not None:
+            tools_cfg = self.store.load_global_config().get("tools", {})
+            effective_builtins = tools_cfg.get("builtins", [])
+            if "enable_terminal" in tools_cfg:
+                effective_terminal = bool(tools_cfg["enable_terminal"])
+
+        if effective_builtins:
+            self.registry.register_builtins(effective_builtins)
 
         self.terminal = SessionTerminal(
             session_id=self.session_id,
@@ -113,8 +150,18 @@ class AgentSession:
             max_output_chars=self.config.terminal_max_output_chars,
         )
 
-        if enable_terminal_tool:
+        self.registry.context = ToolContext(
+            session_id=self.session_id,
+            cwd=self.cwd,
+            terminal=self.terminal,
+            event_bus=self.event_bus,
+        )
+
+        if effective_terminal:
             self._register_terminal_tool()
+
+        self.tool_load_errors: List[tuple] = []
+        self.reload_tools()
 
         self.registry.before_execute = self._guard_tool_call
 
@@ -142,7 +189,37 @@ class AgentSession:
                 skill_blocks = [f"## Skill: {name}\n{body}" for name, body in self.skills.items()]
                 parts.append("# Active Skills\n\n" + "\n\n".join(skill_blocks))
 
+        if self.global_memory is not None:
+            facts = self.global_memory.list_facts(limit=self.config.global_memory_max_entries_in_prompt)
+            if facts:
+                fact_lines = "\n".join(f"- {f['fact']}" for f in facts)
+                parts.append(f"# Global Long-Term Memory\n\n{fact_lines}")
+
+        if self._dynamic_prompt_sections:
+            dyn_blocks = [
+                f"## {key}\n{body}" for key, body in self._dynamic_prompt_sections.items()
+            ]
+            parts.append("# Dynamic Runtime Context\n\n" + "\n\n".join(dyn_blocks))
+
         return "\n\n".join(p for p in parts if p)
+
+    def add_system_prompt(self, content: str, key: Optional[str] = None) -> str:
+        """
+        Dynamically add or update a named section in this session's live system prompt
+        without clearing conversation history.
+        """
+        section_key = key or f"section_{len(self._dynamic_prompt_sections) + 1}"
+        self._dynamic_prompt_sections[section_key] = content.strip()
+        self.memory.set_system_message(self._compose_system_prompt())
+        return section_key
+
+    def remove_system_prompt(self, key: str) -> bool:
+        """Remove a previously added dynamic system prompt section and re-sync."""
+        if key not in self._dynamic_prompt_sections:
+            return False
+        del self._dynamic_prompt_sections[key]
+        self.memory.set_system_message(self._compose_system_prompt())
+        return True
 
     def reload_skills(self) -> Dict[str, str]:
         """Reload global and session-specific skills from SynapseStore."""
@@ -170,8 +247,35 @@ class AgentSession:
             },
         )
 
+    def add_tool(self, func, category: Optional[str] = None, description: Optional[str] = None) -> None:
+        """Register a custom Python function (sync or async) on this session at runtime."""
+        self.registry.register(func, description=description, category=category)
+
+    def reload_tools(self) -> List[str]:
+        """Discover and (re)load dynamic tools from <data_dir>/tools/ and sessions/<id>/tools/."""
+        if self.store is None:
+            return []
+        loaded, errors = self.store.load_tools(self.session_id)
+        self.tool_load_errors = errors
+        for func in loaded.values():
+            self.registry.register(func)
+        return list(loaded.keys())
+
+    def disable_tool(self, tool_name: str) -> None:
+        if tool_name not in self.policy.config.disabled_tools:
+            self.policy.config.disabled_tools.append(tool_name)
+            self._persist_meta()
+
+    def enable_tool(self, tool_name: str) -> None:
+        if tool_name in self.policy.config.disabled_tools:
+            self.policy.config.disabled_tools.remove(tool_name)
+            self._persist_meta()
+
     async def _guard_tool_call(self, tool_name: str, args: Dict[str, Any]):
-        allowed, reason = await self.policy.authorize(tool_name, args, self.cwd)
+        category = self.registry.tool_categories.get(tool_name)
+        allowed, reason = await self.policy.authorize(
+            tool_name, args, self.cwd, category_override=category
+        )
         await self.event_bus.emit(
             "on_security_event",
             {
@@ -204,15 +308,54 @@ class AgentSession:
 
         self.registry.register(run_command)
 
+    async def compact(self) -> bool:
+        """Compact session conversation history if it exceeds the configured threshold."""
+        if self.compactor is None:
+            return False
+        compacted = await self.compactor.compact_if_needed(self.memory)
+        if compacted:
+            await self.event_bus.emit("on_memory_compacted", {"session_id": self.session_id})
+        return compacted
+
     async def chat(self, user_input: str, agentic_mode: bool = True) -> str:
         """Send a message to this session's agent."""
+        await self.compact()
         return await self.engine.process(user_input, agentic_mode=agentic_mode)
 
+    async def chat_stream(self, user_input: str) -> AsyncIterator[str]:
+        """Stream response tokens from this session's agent."""
+        await self.compact()
+        async for token in self.engine.process_stream(user_input):
+            yield token
+
     async def close(self) -> None:
-        """Cleanly close the session's terminal and persistent resources."""
+        """Summarize into global memory (if enabled) and cleanly close terminal & DB resources."""
+        if self.global_memory is not None:
+            summarizer_prompt = None
+            if self.store is not None:
+                try:
+                    summarizer_prompt = self.store.load_agent_prompt(self.config.summarizer_agent_name)
+                except FileNotFoundError:
+                    summarizer_prompt = None
+            summarizer = SessionSummarizer(
+                llm=self.summarizer_llm,
+                global_memory=self.global_memory,
+                system_prompt=summarizer_prompt,
+            )
+            saved_facts = await summarizer.summarize_and_store(
+                session_id=self.session_id,
+                messages=self.memory.get_messages(),
+            )
+            if saved_facts:
+                await self.event_bus.emit(
+                    "on_global_memory_updated",
+                    {"session_id": self.session_id, "facts": saved_facts},
+                )
+            self.global_memory.close()
+
         await self.terminal.close()
         if isinstance(self.memory, SQLiteMemory):
-            self.memory.conn.close()
+            self.memory.close()
 
     async def __aenter__(self) -> "AgentSession":
         return self

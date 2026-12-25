@@ -1,5 +1,5 @@
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 
 @dataclass
@@ -16,6 +16,7 @@ class SynapseConfig:
 
     # LLM Defaults
     default_openai_model: str = "gpt-4o-mini"
+    openai_reasoning_effort: Optional[str] = None
     default_anthropic_model: str = "claude-3-haiku-20240307"
     default_ollama_model: str = "llama3"
     default_ollama_base_url: str = "http://localhost:11434/v1"
@@ -49,6 +50,17 @@ class SynapseConfig:
         default_factory=lambda: [".git", ".venv", "__pycache__", ".pytest_cache", "node_modules"]
     )
     fs_default_max_results: int = 30
+
+    # Memory Compaction Defaults
+    memory_compaction_enabled: bool = True
+    memory_compaction_threshold_messages: int = 30
+    memory_compaction_keep_recent: int = 10
+
+    # Global Long-Term Memory Defaults (optional)
+    global_memory_enabled: bool = False
+    global_memory_max_entries_in_prompt: int = 20
+    summarizer_agent_name: str = "summarizer"
+    compactor_agent_name: str = "compactor"
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

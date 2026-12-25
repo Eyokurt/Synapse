@@ -3,6 +3,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from synapse.config import SynapseConfig
+from synapse.core.global_memory import DEFAULT_COMPACTOR_PROMPT, DEFAULT_SUMMARIZER_PROMPT
 from synapse.core.security import SecurityConfig
 
 DEFAULT_AGENT_PROMPT = """# Default Synapse Agent
@@ -33,8 +34,10 @@ class SynapseStore:
         self.data_dir = os.path.abspath(data_dir)
         self.config_path = os.path.join(self.data_dir, "config.json")
         self.memory_db_path = os.path.join(self.data_dir, "memory.db")
+        self.global_memory_db_path = os.path.join(self.data_dir, "global_memory.db")
         self.agents_dir = os.path.join(self.data_dir, "agents")
         self.global_skills_dir = os.path.join(self.data_dir, "skills")
+        self.global_tools_dir = os.path.join(self.data_dir, "tools")
         self.sessions_dir = os.path.join(self.data_dir, "sessions")
 
         self._ensure_layout()
@@ -42,6 +45,7 @@ class SynapseStore:
     def _ensure_layout(self) -> None:
         os.makedirs(self.agents_dir, exist_ok=True)
         os.makedirs(self.global_skills_dir, exist_ok=True)
+        os.makedirs(self.global_tools_dir, exist_ok=True)
         os.makedirs(self.sessions_dir, exist_ok=True)
 
         default_agent_path = os.path.join(self.agents_dir, "default.md")
@@ -49,10 +53,24 @@ class SynapseStore:
             with open(default_agent_path, "w", encoding="utf-8") as f:
                 f.write(DEFAULT_AGENT_PROMPT)
 
+        summarizer_agent_path = os.path.join(self.agents_dir, "summarizer.md")
+        if not os.path.exists(summarizer_agent_path):
+            with open(summarizer_agent_path, "w", encoding="utf-8") as f:
+                f.write(DEFAULT_SUMMARIZER_PROMPT)
+
+        compactor_agent_path = os.path.join(self.agents_dir, "compactor.md")
+        if not os.path.exists(compactor_agent_path):
+            with open(compactor_agent_path, "w", encoding="utf-8") as f:
+                f.write(DEFAULT_COMPACTOR_PROMPT)
+
         if not os.path.exists(self.config_path):
             default_cfg = {
                 "synapse": SynapseConfig().to_dict(),
                 "security": SecurityConfig().to_dict(),
+                "tools": {
+                    "builtins": ["file_system", "system"],
+                    "enable_terminal": True,
+                },
             }
             with open(self.config_path, "w", encoding="utf-8") as f:
                 json.dump(default_cfg, f, indent=2)
@@ -79,7 +97,19 @@ class SynapseStore:
     def session_dir(self, session_id: str) -> str:
         path = os.path.join(self.sessions_dir, session_id)
         os.makedirs(os.path.join(path, "skills"), exist_ok=True)
+        os.makedirs(os.path.join(path, "tools"), exist_ok=True)
         return path
+
+    def load_tools(self, session_id: Optional[str] = None):
+        from synapse.tools.dynamic import load_tools_from_directory
+
+        loaded, errors = load_tools_from_directory(self.global_tools_dir)
+        if session_id:
+            s_tools_dir = os.path.join(self.sessions_dir, session_id, "tools")
+            s_loaded, s_errors = load_tools_from_directory(s_tools_dir)
+            loaded.update(s_loaded)
+            errors.extend(s_errors)
+        return loaded, errors
 
     def load_session_meta(self, session_id: str) -> Optional[Dict[str, Any]]:
         meta_path = os.path.join(self.sessions_dir, session_id, "session.json")
