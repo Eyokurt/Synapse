@@ -20,6 +20,10 @@ class SynapseConfig:
     default_anthropic_model: str = "claude-3-haiku-20240307"
     default_ollama_model: str = "llama3"
     default_ollama_base_url: str = "http://localhost:11434/v1"
+    llm_max_retries: int = 2
+    llm_retry_base_delay_sec: float = 0.5
+    llm_retry_backoff_multiplier: float = 2.0
+    llm_fallback_enabled: bool = True
 
     # Audio & VAD Defaults
     audio_sample_rate: int = 16000

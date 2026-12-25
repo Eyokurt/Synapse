@@ -374,6 +374,86 @@ class AgentSession:
         """Connect configured MCP servers and register their tools under PermissionPolicy."""
         return await self.mcp_manager.connect_and_register(self.registry)
 
+    async def spawn_subagent(
+        self,
+        task: str,
+        *,
+        permission_level: PermissionLevel | str = PermissionLevel.READ_ONLY,
+        cwd: Optional[str] = None,
+        agent_name: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        llm: Optional[BaseLLMAdapter] = None,
+        builtins: Optional[List[str]] = None,
+        enable_terminal_tool: bool = False,
+        max_iterations: Optional[int] = None,
+        agentic_mode: bool = True,
+    ) -> str:
+        """
+        Spawn an isolated child AgentSession with its own session_id, cwd, and
+        restricted permission profile (defaults to `read_only`) to execute a subtask.
+        """
+        sub_id = f"{self.session_id}__sub_{uuid.uuid4().hex[:6]}"
+        sub_cwd = os.path.abspath(cwd or self.cwd)
+        sub_llm = llm or self.engine.llm
+
+        await self.event_bus.emit(
+            "on_subagent_start",
+            {
+                "parent_session_id": self.session_id,
+                "subagent_session_id": sub_id,
+                "permission_level": (
+                    permission_level.value
+                    if isinstance(permission_level, PermissionLevel)
+                    else str(permission_level)
+                ),
+                "cwd": sub_cwd,
+                "task": task,
+            },
+        )
+
+        async with AgentSession(
+            llm=sub_llm,
+            session_id=sub_id,
+            agent_name=agent_name or self.agent_name,
+            system_prompt=system_prompt,
+            cwd=sub_cwd,
+            data_dir=self.store.data_dir if self.store else None,
+            builtins=builtins if builtins is not None else ["file_system", "system"],
+            enable_terminal_tool=enable_terminal_tool,
+            permission_level=permission_level,
+            approval_callback=self.policy.approval_callback,
+            max_iterations=max_iterations or self.config.max_agentic_iterations,
+            config=self.config,
+        ) as sub_session:
+            result = await sub_session.chat(task, agentic_mode=agentic_mode)
+
+        await self.event_bus.emit(
+            "on_subagent_end",
+            {
+                "parent_session_id": self.session_id,
+                "subagent_session_id": sub_id,
+                "result": result,
+            },
+        )
+        return result
+
+    def enable_delegation_tool(
+        self, default_permission: PermissionLevel | str = PermissionLevel.READ_ONLY
+    ) -> None:
+        """Optionally register a `delegate_task` tool so the LLM can spawn isolated subagents."""
+        session = self
+        default_perm = (
+            default_permission.value
+            if isinstance(default_permission, PermissionLevel)
+            else str(default_permission)
+        )
+
+        async def delegate_task(task: str, permission_level: str = default_perm) -> str:
+            """Delegate a focused subtask to an isolated subagent with restricted permissions."""
+            return await session.spawn_subagent(task, permission_level=permission_level)
+
+        self.registry.register(delegate_task, category="custom")
+
     async def close(self) -> None:
         """Summarize into global memory (if enabled) and cleanly close MCP, terminal & DB resources."""
         await self.mcp_manager.close()
