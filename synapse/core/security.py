@@ -1,10 +1,12 @@
+import asyncio
 import fnmatch
 import inspect
 import os
 import re
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, Union
 
 
 class PermissionLevel(str, Enum):
@@ -28,7 +30,51 @@ DEFAULT_DENIED_COMMAND_PATTERNS = [
     r"curl\s+.*\|\s*(sh|bash)",
 ]
 
-ApprovalCallback = Callable[[str, Dict[str, Any]], Union[bool, Awaitable[bool]]]
+class ApprovalAction(str, Enum):
+    ALLOW_ONCE = "allow_once"
+    ALLOW_SESSION = "allow_session"
+    ALLOW_ALWAYS = "allow_always"
+    DENY = "deny"
+
+
+@dataclass
+class ApprovalRequest:
+    """Structured approval payload emitted to host applications (IDE, Web, Mobile, CLI)."""
+
+    request_id: str
+    session_id: str
+    tool_name: str
+    category: str
+    args: Dict[str, Any]
+    cwd: str
+    profile_name: str
+    reason: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "request_id": self.request_id,
+            "session_id": self.session_id,
+            "tool_name": self.tool_name,
+            "category": self.category,
+            "args": dict(self.args),
+            "cwd": self.cwd,
+            "profile_name": self.profile_name,
+            "reason": self.reason,
+        }
+
+
+@dataclass
+class ApprovalDecision:
+    """Structured decision returned by an application's approval handler."""
+
+    action: ApprovalAction
+    reason: Optional[str] = None
+    modified_args: Optional[Dict[str, Any]] = None
+
+
+ApprovalResult = Union[bool, ApprovalAction, ApprovalDecision]
+ApprovalCallback = Callable[[str, Dict[str, Any]], Union[ApprovalResult, Awaitable[ApprovalResult]]]
+ApprovalHandler = Callable[[ApprovalRequest], Union[ApprovalResult, Awaitable[ApprovalResult]]]
 
 
 @dataclass
@@ -109,8 +155,10 @@ class SecurityConfig:
     denied_path_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_DENIED_PATH_PATTERNS))
     denied_command_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_DENIED_COMMAND_PATTERNS))
     disabled_tools: List[str] = field(default_factory=list)
+    always_allowed_tools: List[str] = field(default_factory=list)
     allow_network: bool = True
     command_timeout_sec: float = 30.0
+    approval_timeout_sec: float = 60.0
 
     @property
     def profile_name(self) -> str:
@@ -130,8 +178,10 @@ class SecurityConfig:
             "denied_path_patterns": self.denied_path_patterns,
             "denied_command_patterns": self.denied_command_patterns,
             "disabled_tools": self.disabled_tools,
+            "always_allowed_tools": self.always_allowed_tools,
             "allow_network": self.allow_network,
             "command_timeout_sec": self.command_timeout_sec,
+            "approval_timeout_sec": self.approval_timeout_sec,
         }
 
     @classmethod
@@ -153,8 +203,10 @@ class SecurityConfig:
             denied_path_patterns=list(data.get("denied_path_patterns", DEFAULT_DENIED_PATH_PATTERNS)),
             denied_command_patterns=list(data.get("denied_command_patterns", DEFAULT_DENIED_COMMAND_PATTERNS)),
             disabled_tools=list(data.get("disabled_tools", [])),
+            always_allowed_tools=list(data.get("always_allowed_tools", [])),
             allow_network=bool(data.get("allow_network", True)),
             command_timeout_sec=float(data.get("command_timeout_sec", 30.0)),
+            approval_timeout_sec=float(data.get("approval_timeout_sec", 60.0)),
         )
 
 
@@ -168,9 +220,12 @@ class PermissionPolicy:
         self,
         config: Optional[SecurityConfig] = None,
         approval_callback: Optional[ApprovalCallback] = None,
+        approval_handler: Optional[ApprovalHandler] = None,
     ) -> None:
         self.config = config or SecurityConfig()
         self.approval_callback = approval_callback
+        self.approval_handler = approval_handler
+        self._session_approved_tools: Set[str] = set()
 
     def set_level(self, level: Union[PermissionLevel, str]) -> None:
         name = level.value if isinstance(level, PermissionLevel) else str(level)
@@ -226,12 +281,23 @@ class PermissionPolicy:
             return "network"
         return "custom"
 
+    @staticmethod
+    def _normalize_decision(raw: ApprovalResult) -> ApprovalDecision:
+        if isinstance(raw, ApprovalDecision):
+            return raw
+        if isinstance(raw, ApprovalAction):
+            return ApprovalDecision(action=raw)
+        return ApprovalDecision(action=ApprovalAction.ALLOW_ONCE if raw else ApprovalAction.DENY)
+
     async def authorize(
         self,
         tool_name: str,
         args: Dict[str, Any],
         cwd: str,
         category_override: Optional[str] = None,
+        session_id: str = "",
+        on_approval_requested: Optional[Callable[[ApprovalRequest], Any]] = None,
+        on_approval_resolved: Optional[Callable[[ApprovalRequest, ApprovalDecision], Any]] = None,
     ) -> Tuple[bool, str]:
         profile = self.config.get_active_profile()
         profile_name = self.config.profile_name
@@ -268,12 +334,62 @@ class PermissionPolicy:
             category in profile.require_approval_for or tool_name in profile.require_approval_for
         )
         if needs_approval:
-            if self.approval_callback is None:
+            if (
+                tool_name in self._session_approved_tools
+                or tool_name in self.config.always_allowed_tools
+            ):
+                return True, "pre-approved"
+
+            if self.approval_handler is None and self.approval_callback is None:
                 return False, f"Tool '{tool_name}' requires approval in profile '{profile_name}' (no callback set)."
-            decision = self.approval_callback(tool_name, args)
-            if inspect.isawaitable(decision):
-                decision = await decision
-            if not decision:
-                return False, f"User denied execution of '{tool_name}'."
+
+            req = ApprovalRequest(
+                request_id=f"apr-{uuid.uuid4().hex[:8]}",
+                session_id=session_id,
+                tool_name=tool_name,
+                category=category,
+                args=dict(args),
+                cwd=cwd,
+                profile_name=profile_name,
+                reason=f"Tool '{tool_name}' ({category}) requires approval in profile '{profile_name}'.",
+            )
+            if on_approval_requested is not None:
+                ev = on_approval_requested(req)
+                if inspect.isawaitable(ev):
+                    await ev
+
+            try:
+                if self.approval_handler is not None:
+                    raw_res = self.approval_handler(req)
+                else:
+                    assert self.approval_callback is not None
+                    raw_res = self.approval_callback(tool_name, args)
+
+                if inspect.isawaitable(raw_res):
+                    raw_res = await asyncio.wait_for(
+                        raw_res, timeout=self.config.approval_timeout_sec
+                    )
+                decision = self._normalize_decision(raw_res)
+            except asyncio.TimeoutError:
+                decision = ApprovalDecision(
+                    action=ApprovalAction.DENY,
+                    reason=f"Approval timed out after {self.config.approval_timeout_sec}s.",
+                )
+
+            if on_approval_resolved is not None:
+                ev2 = on_approval_resolved(req, decision)
+                if inspect.isawaitable(ev2):
+                    await ev2
+
+            if decision.action == ApprovalAction.DENY:
+                return False, decision.reason or f"User denied execution of '{tool_name}'."
+            if decision.action == ApprovalAction.ALLOW_SESSION:
+                self._session_approved_tools.add(tool_name)
+                return True, "allowed_session"
+            if decision.action == ApprovalAction.ALLOW_ALWAYS:
+                if tool_name not in self.config.always_allowed_tools:
+                    self.config.always_allowed_tools.append(tool_name)
+                return True, "allowed_always"
+            return True, "allowed_once"
 
         return True, "allowed"

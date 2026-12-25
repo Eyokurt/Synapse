@@ -5,6 +5,8 @@ from pydantic import BaseModel
 class LLMResponse(BaseModel):
     content: Optional[str]
     tool_calls: Optional[List[Dict[str, Any]]] = None
+    usage: Optional[Dict[str, int]] = None
+    model: Optional[str] = None
 
 class BaseLLMAdapter(ABC):
     @abstractmethod

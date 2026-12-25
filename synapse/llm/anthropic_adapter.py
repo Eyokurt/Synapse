@@ -128,9 +128,23 @@ class AnthropicAdapter(BaseLLMAdapter):
                     }
                 )
 
+        usage = None
+        if getattr(response, "usage", None) is not None:
+            u = response.usage
+            in_tok = getattr(u, "input_tokens", None)
+            out_tok = getattr(u, "output_tokens", None)
+            if isinstance(in_tok, int) and isinstance(out_tok, int):
+                usage = {
+                    "prompt_tokens": in_tok,
+                    "completion_tokens": out_tok,
+                    "total_tokens": in_tok + out_tok,
+                }
+
         return LLMResponse(
             content=text_content,
             tool_calls=tool_calls if tool_calls else None,
+            usage=usage,
+            model=self.model,
         )
 
     async def generate_stream(

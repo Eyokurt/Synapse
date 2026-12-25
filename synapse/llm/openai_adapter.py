@@ -73,9 +73,21 @@ class OpenAIAdapter(BaseLLMAdapter):
                     "arguments": tc.function.arguments,
                 })
 
+        usage = None
+        if getattr(response, "usage", None) is not None:
+            u = response.usage
+            if isinstance(getattr(u, "prompt_tokens", None), int):
+                usage = {
+                    "prompt_tokens": int(u.prompt_tokens),
+                    "completion_tokens": int(getattr(u, "completion_tokens", 0) or 0),
+                    "total_tokens": int(getattr(u, "total_tokens", 0) or 0),
+                }
+
         return LLMResponse(
             content=message.content,
-            tool_calls=tool_calls
+            tool_calls=tool_calls,
+            usage=usage,
+            model=self.model,
         )
 
     async def generate_stream(

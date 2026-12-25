@@ -14,6 +14,9 @@ from synapse.core.memory import Memory
 from synapse.core.persistent_memory import SQLiteMemory
 from synapse.core.security import (
     ApprovalCallback,
+    ApprovalDecision,
+    ApprovalHandler,
+    ApprovalRequest,
     PermissionLevel,
     PermissionPolicy,
     SecurityConfig,
@@ -54,6 +57,7 @@ class AgentSession:
         permission_level: Optional[PermissionLevel | str] = None,
         security_config: Optional[SecurityConfig] = None,
         approval_callback: Optional[ApprovalCallback] = None,
+        approval_handler: Optional[ApprovalHandler] = None,
         summarizer_llm: Optional[BaseLLMAdapter] = None,
         stt_adapter: Optional[Any] = None,
         tts_adapter: Optional[Any] = None,
@@ -95,7 +99,11 @@ class AgentSession:
         if permission_level is not None:
             resolved_sec.level = permission_level
 
-        self.policy = PermissionPolicy(config=resolved_sec, approval_callback=approval_callback)
+        self.policy = PermissionPolicy(
+            config=resolved_sec,
+            approval_callback=approval_callback,
+            approval_handler=approval_handler,
+        )
 
         # Memory
         effective_db = db_path or (self.store.memory_db_path if self.store else None)
@@ -289,9 +297,34 @@ class AgentSession:
 
     async def _guard_tool_call(self, tool_name: str, args: Dict[str, Any]):
         category = self.registry.tool_categories.get(tool_name)
+
+        async def _emit_requested(req: ApprovalRequest) -> None:
+            await self.event_bus.emit("on_approval_requested", req.to_dict())
+
+        async def _emit_resolved(req: ApprovalRequest, decision: ApprovalDecision) -> None:
+            await self.event_bus.emit(
+                "on_approval_resolved",
+                {
+                    "request_id": req.request_id,
+                    "session_id": req.session_id,
+                    "tool_name": req.tool_name,
+                    "action": decision.action.value,
+                    "reason": decision.reason,
+                },
+            )
+
         allowed, reason = await self.policy.authorize(
-            tool_name, args, self.cwd, category_override=category
+            tool_name,
+            args,
+            self.cwd,
+            category_override=category,
+            session_id=self.session_id,
+            on_approval_requested=_emit_requested,
+            on_approval_resolved=_emit_resolved,
         )
+        if reason == "allowed_always":
+            self._persist_meta()
+
         await self.event_bus.emit(
             "on_security_event",
             {

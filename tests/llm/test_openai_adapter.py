@@ -36,7 +36,7 @@ async def test_openai_adapter_generate(mock_env):
         assert response.content == "test response"
         assert response.tool_calls is None
         mock_client.chat.completions.create.assert_called_once_with(
-            model="gpt-4o",
+            model="gpt-4o-mini",
             messages=[{"role": "user", "content": "hi"}],
         )
 
@@ -73,7 +73,7 @@ async def test_openai_adapter_generate_with_tools(mock_env):
         assert response.tool_calls[0]["arguments"] == '{"location": "London"}'
 
         mock_client.chat.completions.create.assert_called_once_with(
-            model="gpt-4o",
+            model="gpt-4o-mini",
             messages=[{"role": "user", "content": "weather?"}],
             tools=tools
         )
