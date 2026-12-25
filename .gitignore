@@ -12,6 +12,7 @@ __pycache__/
 
 # Agent Context & Local Data
 PROJECT_MEMORY.md
+TODO.md
 .synapse/
 *.db
 *.wav
