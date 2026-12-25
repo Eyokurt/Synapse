@@ -10,5 +10,8 @@ __pycache__/
 .idea/
 *.onnx
 
-# Agent Context
+# Agent Context & Local Data
 PROJECT_MEMORY.md
+.synapse/
+*.db
+*.wav
