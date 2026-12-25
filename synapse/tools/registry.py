@@ -9,6 +9,7 @@ class ToolRegistry:
         self.tools: Dict[str, Callable[..., Any]] = {}
         self.tool_descriptions: Dict[str, str] = {}
         self.tool_categories: Dict[str, str] = {}
+        self.custom_schemas: Dict[str, Dict[str, Any]] = {}
         self.context: Optional[ToolContext] = None
         self.before_execute: Optional[Callable[[str, Dict[str, Any]], Any]] = None
 
@@ -27,10 +28,26 @@ class ToolRegistry:
         )
         return func
 
+    def register_external(
+        self,
+        name: str,
+        handler: Callable[..., Any],
+        description: str = "",
+        parameters_schema: Optional[Dict[str, Any]] = None,
+        category: str = "network",
+    ) -> Callable[..., Any]:
+        """Register an external tool (e.g. from an MCP server) with an explicit JSON Schema."""
+        self.tools[name] = handler
+        self.tool_descriptions[name] = description
+        self.tool_categories[name] = category
+        self.custom_schemas[name] = parameters_schema or {"type": "object", "properties": {}}
+        return handler
+
     def unregister(self, name: str) -> None:
         self.tools.pop(name, None)
         self.tool_descriptions.pop(name, None)
         self.tool_categories.pop(name, None)
+        self.custom_schemas.pop(name, None)
 
     def register_builtins(self, toolkits: List[str]) -> None:
         import importlib
@@ -79,6 +96,16 @@ class ToolRegistry:
         schemas: List[Dict[str, Any]] = []
         for name, func in self.tools.items():
             desc = self.tool_descriptions.get(name, "")
+            if name in self.custom_schemas:
+                schemas.append({
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": desc,
+                        "parameters": self.custom_schemas[name],
+                    },
+                })
+                continue
             sig = inspect.signature(func)
             properties = {}
             required = []

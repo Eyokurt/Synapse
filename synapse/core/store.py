@@ -70,6 +70,7 @@ class SynapseStore:
                 "tools": {
                     "builtins": ["file_system", "system"],
                     "enable_terminal": True,
+                    "mcp_servers": [],
                 },
             }
             with open(self.config_path, "w", encoding="utf-8") as f:

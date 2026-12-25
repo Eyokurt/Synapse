@@ -21,6 +21,7 @@ from synapse.core.security import (
 from synapse.core.store import SynapseStore
 from synapse.llm.base import BaseLLMAdapter
 from synapse.tools.dynamic import ToolContext
+from synapse.tools.mcp_client import MCPManager, MCPServerConfig
 from synapse.tools.registry import ToolRegistry
 from synapse.tools.terminal import SessionTerminal
 
@@ -56,6 +57,7 @@ class AgentSession:
         summarizer_llm: Optional[BaseLLMAdapter] = None,
         stt_adapter: Optional[Any] = None,
         tts_adapter: Optional[Any] = None,
+        mcp_servers: Optional[List[MCPServerConfig]] = None,
         max_iterations: Optional[int] = None,
         config: Optional[SynapseConfig] = None,
     ) -> None:
@@ -134,11 +136,18 @@ class AgentSession:
         # Tools & security guard
         effective_builtins = builtins
         effective_terminal = enable_terminal_tool
-        if effective_builtins is None and self.store is not None:
+        resolved_mcp_servers: List[MCPServerConfig] = list(mcp_servers) if mcp_servers else []
+        if self.store is not None:
             tools_cfg = self.store.load_global_config().get("tools", {})
-            effective_builtins = tools_cfg.get("builtins", [])
-            if "enable_terminal" in tools_cfg:
-                effective_terminal = bool(tools_cfg["enable_terminal"])
+            if effective_builtins is None:
+                effective_builtins = tools_cfg.get("builtins", [])
+                if "enable_terminal" in tools_cfg:
+                    effective_terminal = bool(tools_cfg["enable_terminal"])
+            if not resolved_mcp_servers and "mcp_servers" in tools_cfg:
+                resolved_mcp_servers = [
+                    MCPServerConfig.from_dict(item) for item in tools_cfg.get("mcp_servers", [])
+                ]
+        self.mcp_manager = MCPManager(resolved_mcp_servers)
 
         if effective_builtins:
             self.registry.register_builtins(effective_builtins)
@@ -361,8 +370,13 @@ class AgentSession:
         sr = sample_rate or self.config.audio_sample_rate
         return await self.engine.process_audio(audio_data, sr, agentic_mode=agentic_mode)
 
+    async def connect_mcp_servers(self) -> List[str]:
+        """Connect configured MCP servers and register their tools under PermissionPolicy."""
+        return await self.mcp_manager.connect_and_register(self.registry)
+
     async def close(self) -> None:
-        """Summarize into global memory (if enabled) and cleanly close terminal & DB resources."""
+        """Summarize into global memory (if enabled) and cleanly close MCP, terminal & DB resources."""
+        await self.mcp_manager.close()
         if self.global_memory is not None:
             summarizer_prompt = None
             if self.store is not None:
@@ -391,6 +405,8 @@ class AgentSession:
             self.memory.close()
 
     async def __aenter__(self) -> "AgentSession":
+        if self.mcp_manager.server_configs:
+            await self.connect_mcp_servers()
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
