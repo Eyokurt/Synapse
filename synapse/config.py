@@ -25,6 +25,11 @@ class SynapseConfig:
     llm_retry_backoff_multiplier: float = 2.0
     llm_fallback_enabled: bool = True
 
+    # Config-Driven Model Catalog & Multi-Agent Defaults
+    models: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    allowed_subagent_models: List[str] = field(default_factory=list)
+    subagent_auto_wake: bool = False
+
     # Audio & VAD Defaults
     audio_sample_rate: int = 16000
     audio_chunk_duration_ms: int = 32  # 512 samples @ 16kHz

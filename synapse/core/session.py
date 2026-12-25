@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional
@@ -11,6 +13,7 @@ from synapse.core.global_memory import (
     SessionSummarizer,
 )
 from synapse.core.memory import Memory
+from synapse.core.multi_agent import AgentBroker, AgentMessage, SubagentManager
 from synapse.core.persistent_memory import SQLiteMemory
 from synapse.core.security import (
     ApprovalCallback,
@@ -23,6 +26,7 @@ from synapse.core.security import (
 )
 from synapse.core.store import SynapseStore
 from synapse.llm.base import BaseLLMAdapter
+from synapse.llm.model_registry import ModelCatalog
 from synapse.tools.dynamic import ToolContext
 from synapse.tools.mcp_client import MCPManager, MCPServerConfig
 from synapse.tools.registry import ToolRegistry
@@ -62,6 +66,8 @@ class AgentSession:
         stt_adapter: Optional[Any] = None,
         tts_adapter: Optional[Any] = None,
         mcp_servers: Optional[List[MCPServerConfig]] = None,
+        broker: Optional[AgentBroker] = None,
+        model_catalog: Optional[ModelCatalog] = None,
         max_iterations: Optional[int] = None,
         config: Optional[SynapseConfig] = None,
     ) -> None:
@@ -84,6 +90,18 @@ class AgentSession:
             self.config = SynapseConfig()
 
         self.agent_name = agent_name or self.config.default_agent
+        self.model_catalog: ModelCatalog = model_catalog or ModelCatalog(self.config)
+        self.broker: AgentBroker = broker or AgentBroker()
+        self.subagents: SubagentManager = SubagentManager(self)
+        self._auto_wake_tasks: List[asyncio.Task] = []
+
+        async def _on_broker_message(msg: AgentMessage) -> None:
+            await self.event_bus.emit("on_agent_message", msg.to_dict())
+            if self.config.subagent_auto_wake and msg.kind in ("completion", "task_completed"):
+                t = asyncio.create_task(self._handle_auto_wake(msg))
+                self._auto_wake_tasks.append(t)
+
+        self.broker.register(self.session_id, on_message=_on_broker_message)
 
         # Resolve security config: explicit > saved session meta > global store config > default
         resolved_sec = security_config
@@ -366,15 +384,39 @@ class AgentSession:
             await self.event_bus.emit("on_memory_compacted", {"session_id": self.session_id})
         return compacted
 
+    def drain_inbox(self) -> List[Dict[str, Any]]:
+        """Drain unread messages sent by subagents, peers, or background tasks."""
+        return [m.to_dict() for m in self.broker.drain_inbox(self.session_id)]
+
+    def _inject_inbox_into_prompt(self, user_input: str) -> str:
+        incoming = self.broker.drain_inbox(self.session_id)
+        if not incoming:
+            return user_input
+        lines = [
+            f"- [{m.kind}] from `{m.sender_id}`: {m.content}" for m in incoming
+        ]
+        inbox_block = "[Incoming Agent/Task Notifications]\n" + "\n".join(lines)
+        return f"{inbox_block}\n\n{user_input}"
+
+    async def _handle_auto_wake(self, msg: AgentMessage) -> None:
+        prompt = f"[Auto-Wake Notification from `{msg.sender_id}` ({msg.kind})]: {msg.content}"
+        reply = await self.chat(prompt, agentic_mode=True)
+        await self.event_bus.emit(
+            "on_auto_wake_response",
+            {"session_id": self.session_id, "trigger": msg.to_dict(), "response": reply},
+        )
+
     async def chat(self, user_input: str, agentic_mode: bool = True) -> str:
         """Send a message to this session's agent."""
         await self.compact()
-        return await self.engine.process(user_input, agentic_mode=agentic_mode)
+        effective_input = self._inject_inbox_into_prompt(user_input)
+        return await self.engine.process(effective_input, agentic_mode=agentic_mode)
 
     async def chat_stream(self, user_input: str) -> AsyncIterator[str]:
         """Stream response tokens from this session's agent."""
         await self.compact()
-        async for token in self.engine.process_stream(user_input):
+        effective_input = self._inject_inbox_into_prompt(user_input)
+        async for token in self.engine.process_stream(effective_input):
             yield token
 
     async def chat_stream_sentences(self, user_input: str) -> AsyncIterator[str]:
@@ -411,6 +453,7 @@ class AgentSession:
         self,
         task: str,
         *,
+        model: Optional[str] = None,
         permission_level: PermissionLevel | str = PermissionLevel.READ_ONLY,
         cwd: Optional[str] = None,
         agent_name: Optional[str] = None,
@@ -422,18 +465,24 @@ class AgentSession:
         agentic_mode: bool = True,
     ) -> str:
         """
-        Spawn an isolated child AgentSession with its own session_id, cwd, and
-        restricted permission profile (defaults to `read_only`) to execute a subtask.
+        Spawn an isolated child AgentSession with its own session_id, cwd, optional
+        config-driven model alias, and restricted permission profile (defaults to `read_only`).
         """
         sub_id = f"{self.session_id}__sub_{uuid.uuid4().hex[:6]}"
         sub_cwd = os.path.abspath(cwd or self.cwd)
-        sub_llm = llm or self.engine.llm
+        if llm is not None:
+            sub_llm = llm
+        elif model is not None:
+            sub_llm = self.model_catalog.resolve(model, for_subagent=True)
+        else:
+            sub_llm = self.engine.llm
 
         await self.event_bus.emit(
             "on_subagent_start",
             {
                 "parent_session_id": self.session_id,
                 "subagent_session_id": sub_id,
+                "model_alias": model,
                 "permission_level": (
                     permission_level.value
                     if isinstance(permission_level, PermissionLevel)
@@ -455,8 +504,11 @@ class AgentSession:
             enable_terminal_tool=enable_terminal_tool,
             permission_level=permission_level,
             approval_callback=self.policy.approval_callback,
+            approval_handler=self.policy.approval_handler,
             max_iterations=max_iterations or self.config.max_agentic_iterations,
             config=self.config,
+            broker=self.broker,
+            model_catalog=self.model_catalog,
         ) as sub_session:
             result = await sub_session.chat(task, agentic_mode=agentic_mode)
 
@@ -470,6 +522,72 @@ class AgentSession:
         )
         return result
 
+    async def spawn_background_subagent(
+        self,
+        task: str,
+        *,
+        role: str = "worker",
+        model: Optional[str] = None,
+        permission_level: PermissionLevel | str = PermissionLevel.READ_ONLY,
+        cwd: Optional[str] = None,
+        agent_name: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        llm: Optional[BaseLLMAdapter] = None,
+        builtins: Optional[List[str]] = None,
+        enable_terminal_tool: bool = False,
+        max_iterations: Optional[int] = None,
+        agentic_mode: bool = True,
+    ) -> str:
+        """Launch a non-blocking background subagent and immediately return its subagent_id."""
+        return await self.subagents.spawn_background(
+            task,
+            role=role,
+            model=model,
+            permission_level=permission_level,
+            cwd=cwd,
+            agent_name=agent_name,
+            system_prompt=system_prompt,
+            llm=llm,
+            builtins=builtins,
+            enable_terminal_tool=enable_terminal_tool,
+            max_iterations=max_iterations,
+            agentic_mode=agentic_mode,
+        )
+
+    async def send_agent_message(self, recipient_id: str, content: str) -> Dict[str, Any]:
+        """Send a message to a peer agent, parent agent, or continue an existing subagent."""
+        if recipient_id in self.subagents.records:
+            await self.subagents.continue_subagent(recipient_id, content)
+            return {"status": "dispatched", "recipient_id": recipient_id}
+        msg = await self.broker.send(self.session_id, recipient_id, content, kind="message")
+        return msg.to_dict()
+
+    def list_subagents(self) -> List[Dict[str, Any]]:
+        return self.subagents.list_subagents()
+
+    def get_subagent_status(self, subagent_id: str) -> Dict[str, Any]:
+        return self.subagents.get_status(subagent_id)
+
+    def get_subagent_messages(self, subagent_id: str) -> List[Dict[str, Any]]:
+        return self.subagents.get_messages(subagent_id)
+
+    async def cancel_subagent(self, subagent_id: str) -> bool:
+        return await self.subagents.cancel(subagent_id)
+
+    async def kill_subagent(self, subagent_id: str) -> bool:
+        return await self.subagents.kill(subagent_id)
+
+    def enable_messaging_tool(self) -> None:
+        """Register `send_message` so this agent can message its parent or peer agents."""
+        session = self
+
+        async def send_message(recipient_id: str, content: str) -> str:
+            """Send a message to another agent (parent or peer) by its session/subagent ID."""
+            res = await session.send_agent_message(recipient_id, content)
+            return json.dumps(res)
+
+        self.registry.register(send_message, category="custom")
+
     def enable_delegation_tool(
         self, default_permission: PermissionLevel | str = PermissionLevel.READ_ONLY
     ) -> None:
@@ -481,14 +599,68 @@ class AgentSession:
             else str(default_permission)
         )
 
-        async def delegate_task(task: str, permission_level: str = default_perm) -> str:
-            """Delegate a focused subtask to an isolated subagent with restricted permissions."""
-            return await session.spawn_subagent(task, permission_level=permission_level)
+        async def delegate_task(
+            task: str,
+            permission_level: str = default_perm,
+            model: Optional[str] = None,
+        ) -> str:
+            """Delegate a focused subtask to an isolated subagent with optional config-allowed model."""
+            return await session.spawn_subagent(
+                task, permission_level=permission_level, model=model
+            )
 
         self.registry.register(delegate_task, category="custom")
 
+    def enable_multi_agent_tools(
+        self, default_permission: PermissionLevel | str = PermissionLevel.READ_ONLY
+    ) -> None:
+        """Register full async multi-agent toolset (spawn_background, send_message, list/status/messages/cancel)."""
+        session = self
+        default_perm = (
+            default_permission.value
+            if isinstance(default_permission, PermissionLevel)
+            else str(default_permission)
+        )
+        self.enable_messaging_tool()
+
+        async def spawn_subagent_bg(
+            task: str,
+            role: str = "worker",
+            model: Optional[str] = None,
+            permission_level: str = default_perm,
+        ) -> str:
+            """Launch a non-blocking background subagent and return its subagent_id immediately."""
+            sid = await session.spawn_background_subagent(
+                task, role=role, model=model, permission_level=permission_level
+            )
+            return json.dumps({"subagent_id": sid, "status": "running"})
+
+        def list_subagents_tool() -> str:
+            """List all spawned subagents and their live status."""
+            return json.dumps(session.list_subagents())
+
+        def inspect_subagent_messages(subagent_id: str) -> str:
+            """Inspect the full conversation history of a spawned subagent."""
+            return json.dumps(session.get_subagent_messages(subagent_id))
+
+        async def cancel_subagent_tool(subagent_id: str) -> str:
+            """Cancel a running background subagent."""
+            ok = await session.cancel_subagent(subagent_id)
+            return json.dumps({"subagent_id": subagent_id, "cancelled": ok})
+
+        self.registry.register(spawn_subagent_bg, category="custom")
+        self.registry.register(list_subagents_tool, category="read")
+        self.registry.register(inspect_subagent_messages, category="read")
+        self.registry.register(cancel_subagent_tool, category="custom")
+
     async def close(self) -> None:
-        """Summarize into global memory (if enabled) and cleanly close MCP, terminal & DB resources."""
+        """Summarize into global memory (if enabled) and cleanly close subagents, MCP, terminal & DB resources."""
+        for t in list(self._auto_wake_tasks):
+            if not t.done():
+                t.cancel()
+        self._auto_wake_tasks.clear()
+        await self.subagents.close_all()
+        self.broker.unregister(self.session_id)
         await self.mcp_manager.close()
         if self.global_memory is not None:
             summarizer_prompt = None
