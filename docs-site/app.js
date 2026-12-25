@@ -412,7 +412,18 @@
         var tr = document.createElement('tr');
         row.forEach(function (cell) {
           var td = document.createElement('td');
-          td.textContent = cell;
+          if (cell && typeof cell === 'object' && cell.href) {
+            var a = document.createElement('a');
+            a.href = cell.href;
+            a.textContent = cell.label || cell.href;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.style.fontFamily = 'var(--font-mono)';
+            a.style.color = 'var(--accent-text)';
+            td.appendChild(a);
+          } else {
+            td.textContent = cell;
+          }
           tr.appendChild(td);
         });
         tbody.appendChild(tr);

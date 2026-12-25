@@ -5,43 +5,23 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
-  group: "pages"
+  group: "synapse-docs-deploy"
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
+  deploy:
+    runs-on: [self-hosted, synapse-docs]
     steps:
       - name: Checkout repository (full history for changelog)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Generate Changelog from Git history
-        run: python scripts/generate_changelog.py --limit 80
+        run: python3 scripts/generate_changelog.py --limit 80
 
-      - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload docs-site artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: "docs-site"
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Publish static site to /var/www/synapse/current
+        run: |
+          mkdir -p /var/www/synapse/current
+          rsync -a --delete docs-site/ /var/www/synapse/current/

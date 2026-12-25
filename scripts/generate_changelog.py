@@ -71,7 +71,12 @@ def build_changelog_section(commits: list[dict]) -> dict:
     for date_str in sorted(by_date.keys(), reverse=True):
         blocks.append({"type": "h2", "text": date_str})
         rows = [
-            [c["type"], c["scope"], c["subject"], c["hash"]]
+            [
+                c["type"],
+                c["scope"],
+                c["subject"],
+                {"label": c["hash"], "href": f"https://github.com/Eyokurt/Synapse/commit/{c['hash']}"},
+            ]
             for c in by_date[date_str]
         ]
         blocks.append(
