@@ -420,11 +420,51 @@ window.SYNAPSE_DOCS = {
         },
         {
           type: "h2",
-          text: "STT & TTS Adapters"
+          text: "STT & TTS Adapters & Native VoiceSession"
         },
         {
           type: "p",
-          text: "Pass any `BaseSTTAdapter` (e.g. `FasterWhisperAdapter` from `centrumlib[stt]`) and `BaseTTSAdapter` (e.g. `KokoroAdapter` or `Pyttsx3Adapter` from `centrumlib[tts]`) into `AgentEngine`. Calling `await engine.process_audio(audio_data, sample_rate, agentic_mode=True)` transcribes speech, runs the agent loop, and returns `(user_text, ai_response, tts_audio)`."
+          text: "Pass any `BaseSTTAdapter` and `BaseTTSAdapter` directly into `AgentSession(llm=..., stt_adapter=..., tts_adapter=...)` or wrap the entire pipeline with `VoiceSession`. `VoiceSession` unifies `WakeWord`, async `VoiceLoop.start_async()`, `AudioStreamer.flush()`, `STT`, `AgentSession`, **Sentence-Level Streaming TTS** (`SentenceStreamSplitter`), `AudioPlayer`, and **Barge-In** interruption (`interrupt()` / `on_barge_in`). Use `list_audio_devices()` and `calibrate_noise_floor()` from `synapse.audio.utils` for programmatic audio setup."
+        }
+      ]
+    },
+    {
+      id: "mcp-resilience-approval-telemetry",
+      group: "Platform",
+      title: "MCP, Resilience, Subagents, Approval & Telemetry",
+      summary: "Zero-dependency MCP client, LLM fallback/retry, isolated subagent delegation, structured library-level Approval API, and EventBus telemetry.",
+      blocks: [
+        {
+          type: "h2",
+          text: "MCP Client Adapter (Zero Extra Dependencies)"
+        },
+        {
+          type: "p",
+          text: "Configure external MCP servers under `config.json -> tools.mcp_servers` (`transport: \"stdio\"` or `\"http\"`). When `async with AgentSession(...)` starts (or `await session.connect_mcp_servers()` is called), `MCPManager` discovers remote tools, registers their JSON Schemas via `ToolRegistry.register_external()`, and automatically enforces `PermissionPolicy` on every call."
+        },
+        {
+          type: "h2",
+          text: "LLM Fallback, Retry & Anthropic Streaming"
+        },
+        {
+          type: "p",
+          text: "Wrap ordered adapters with `FallbackLLMAdapter([primary, backup], config=cfg)` for exponential backoff retries and automatic failover across both `generate()` and `generate_stream()`. `AnthropicAdapter` also supports native `generate_stream()` alongside `OpenAIAdapter` and `OllamaAdapter`."
+        },
+        {
+          type: "h2",
+          text: "Subagent Delegation"
+        },
+        {
+          type: "p",
+          text: "Call `await session.spawn_subagent(task, permission_level=\"read_only\")` to run a subtask in an isolated child `AgentSession` with restricted permissions and `on_subagent_start` / `on_subagent_end` events. Optionally expose it to the LLM with `session.enable_delegation_tool()`."
+        },
+        {
+          type: "h2",
+          text: "Structured Approval API & Telemetry"
+        },
+        {
+          type: "p",
+          text: "Host applications (IDE, Web, Mobile, CLI) can integrate human-in-the-loop authorization via `approval_handler(ApprovalRequest) -> ApprovalDecision(action=ApprovalAction.ALLOW_ONCE | ALLOW_SESSION | ALLOW_ALWAYS | DENY)` with configurable `approval_timeout_sec` and `on_approval_requested` / `on_approval_resolved` events. Every `AgentEngine` turn emits `on_telemetry` with `latency_ms`, `ttft_ms`, token `usage`, and per-tool timings."
         }
       ]
     },
@@ -448,10 +488,22 @@ window.SYNAPSE_DOCS = {
             ["default_anthropic_model", "str", "\"claude-3-haiku-20240307\"", "Default model name for AnthropicAdapter."],
             ["default_ollama_model", "str", "\"llama3\"", "Default model name for local Ollama adapter."],
             ["default_ollama_base_url", "str", "\"http://localhost:11434/v1\"", "Base URL for OpenAI-compatible Ollama endpoint."],
+            ["llm_max_retries", "int", "2", "Retry count per LLM adapter in FallbackLLMAdapter."],
+            ["llm_retry_base_delay_sec", "float", "0.5", "Initial exponential backoff delay (seconds) between LLM retries."],
+            ["llm_retry_backoff_multiplier", "float", "2.0", "Exponential multiplier for retry backoff."],
+            ["llm_fallback_enabled", "bool", "True", "Enable failover to backup adapters in FallbackLLMAdapter."],
             ["audio_sample_rate", "int", "16000", "Target audio sample rate (Hz) for streamer, VAD, and KWS."],
             ["audio_chunk_duration_ms", "int", "32", "Audio chunk duration in ms (512 samples @ 16 kHz)."],
+            ["audio_input_device", "Optional[int]", "None", "Optional sounddevice input device index."],
+            ["audio_output_device", "Optional[int]", "None", "Optional sounddevice output device index."],
             ["vad_speech_threshold", "float", "0.5", "Silero VAD probability threshold to classify a chunk as speech."],
             ["vad_silence_duration_ms", "int", "1500", "Trailing silence duration (ms) before ending speech capture."],
+            ["voice_barge_in_enabled", "bool", "True", "Allow user speech/wakeword to interrupt active TTS playback."],
+            ["voice_streaming_tts_enabled", "bool", "True", "Split streamed tokens into sentences for low-latency TTS."],
+            ["voice_sentence_delimiters", "List[str]", "[\".\", \"!\", \"?\", \"\\n\"]", "Sentence boundary characters for SentenceStreamSplitter."],
+            ["voice_min_sentence_chars", "int", "12", "Minimum sentence length before flushing to streaming TTS."],
+            ["voice_calibration_duration_sec", "float", "2.0", "Default duration for ambient noise calibration."],
+            ["voice_calibration_rms_multiplier", "float", "2.5", "Multiplier over ambient RMS to recommend wakeword_min_rms."],
             ["wakeword_threshold", "float", "0.75", "Default detection score threshold for TFLiteMFEDetector."],
             ["wakeword_cooldown_sec", "float", "1.5", "Refractory cooldown (seconds) between wakeword triggers."],
             ["wakeword_listen_timeout_ms", "int", "5000", "Max time (ms) VoiceLoop stays awake without speech after trigger."],
