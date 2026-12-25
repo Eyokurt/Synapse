@@ -5,8 +5,9 @@ import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from synapse.config import SynapseConfig
+from synapse.core.blackboard import SessionBlackboard
 from synapse.core.engine import AgentEngine
-from synapse.core.event_bus import EventBus
+from synapse.core.event_bus import EventBus, SynapseEvent
 from synapse.core.global_memory import (
     GlobalMemoryStore,
     MemoryCompactor,
@@ -27,6 +28,7 @@ from synapse.core.security import (
 from synapse.core.store import SynapseStore
 from synapse.llm.base import BaseLLMAdapter
 from synapse.llm.model_registry import ModelCatalog
+from synapse.tools.background_tasks import BackgroundTaskManager
 from synapse.tools.dynamic import ToolContext
 from synapse.tools.mcp_client import MCPManager, MCPServerConfig
 from synapse.tools.registry import ToolRegistry
@@ -68,6 +70,7 @@ class AgentSession:
         mcp_servers: Optional[List[MCPServerConfig]] = None,
         broker: Optional[AgentBroker] = None,
         model_catalog: Optional[ModelCatalog] = None,
+        blackboard: Optional[SessionBlackboard] = None,
         max_iterations: Optional[int] = None,
         config: Optional[SynapseConfig] = None,
     ) -> None:
@@ -92,7 +95,9 @@ class AgentSession:
         self.agent_name = agent_name or self.config.default_agent
         self.model_catalog: ModelCatalog = model_catalog or ModelCatalog(self.config)
         self.broker: AgentBroker = broker or AgentBroker()
+        self.blackboard: SessionBlackboard = blackboard or SessionBlackboard(event_bus=self.event_bus)
         self.subagents: SubagentManager = SubagentManager(self)
+        self.background_tasks: BackgroundTaskManager = BackgroundTaskManager(self)
         self._auto_wake_tasks: List[asyncio.Task] = []
 
         async def _on_broker_message(msg: AgentMessage) -> None:
@@ -653,8 +658,51 @@ class AgentSession:
         self.registry.register(inspect_subagent_messages, category="read")
         self.registry.register(cancel_subagent_tool, category="custom")
 
+    async def stream_events(
+        self,
+        *,
+        event_types: Optional[List[str]] = None,
+        output_format: str = "raw",
+        stop_event: Optional[asyncio.Event] = None,
+    ) -> AsyncIterator[Any]:
+        """
+        Unified event stream for IDE, WebSocket, or SSE integrations.
+        `output_format`: "raw" (SynapseEvent), "dict", "jsonl", or "sse".
+        """
+        async for ev in self.event_bus.stream(
+            event_types=event_types,
+            output_format=output_format,
+            stop_event=stop_event,
+            session_id=self.session_id,
+        ):
+            yield ev
+
+    async def start_background_command(
+        self,
+        command: str,
+        *,
+        cwd: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+        name: Optional[str] = None,
+    ) -> str:
+        """Start a non-blocking background shell task under PermissionPolicy."""
+        return await self.background_tasks.start_command(command, cwd=cwd, env=env, name=name)
+
+    def list_background_tasks(self) -> List[Dict[str, Any]]:
+        return self.background_tasks.list_tasks()
+
+    def get_background_task_status(self, task_id: str, tail: int = 20) -> Dict[str, Any]:
+        return self.background_tasks.get_status(task_id, tail=tail)
+
+    async def send_background_input(self, task_id: str, data: str) -> None:
+        await self.background_tasks.send_input(task_id, data)
+
+    async def kill_background_task(self, task_id: str) -> bool:
+        return await self.background_tasks.kill(task_id)
+
     async def close(self) -> None:
-        """Summarize into global memory (if enabled) and cleanly close subagents, MCP, terminal & DB resources."""
+        """Summarize into global memory (if enabled) and cleanly close tasks, subagents, MCP, terminal & DB resources."""
+        await self.background_tasks.close_all()
         for t in list(self._auto_wake_tasks):
             if not t.done():
                 t.cancel()
