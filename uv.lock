@@ -196,58 +196,70 @@ name = "centrumlib"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "anthropic" },
-    { name = "ddgs" },
-    { name = "faster-whisper" },
     { name = "httpx" },
-    { name = "kokoro-onnx" },
-    { name = "nvidia-cublas-cu12" },
-    { name = "onnxruntime" },
-    { name = "openai" },
     { name = "pydantic" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
     { name = "python-dotenv" },
-    { name = "pyttsx3" },
-    { name = "scipy" },
-    { name = "sounddevice" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
 [package.optional-dependencies]
+anthropic = [
+    { name = "anthropic" },
+]
 audio = [
-    { name = "httpx" },
     { name = "numpy" },
     { name = "onnxruntime" },
+    { name = "scipy" },
     { name = "sounddevice" },
+]
+cuda = [
+    { name = "nvidia-cublas-cu12" },
+]
+dev = [
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+]
+openai = [
+    { name = "openai" },
+]
+stt = [
+    { name = "faster-whisper" },
+]
+tts = [
+    { name = "kokoro-onnx" },
+    { name = "pyttsx3" },
 ]
 wakeword = [
     { name = "ai-edge-litert" },
+    { name = "numpy" },
+]
+web = [
+    { name = "ddgs" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "ai-edge-litert", marker = "extra == 'wakeword'", specifier = ">=2.0.0" },
-    { name = "anthropic", specifier = ">=0.117.0" },
-    { name = "ddgs", specifier = ">=9.14.4" },
-    { name = "faster-whisper", specifier = ">=1.2.1" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.117.0" },
+    { name = "ddgs", marker = "extra == 'web'", specifier = ">=9.14.4" },
+    { name = "faster-whisper", marker = "extra == 'stt'", specifier = ">=1.2.1" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "httpx", marker = "extra == 'audio'", specifier = ">=0.28.1" },
-    { name = "kokoro-onnx", specifier = ">=0.5.0" },
+    { name = "kokoro-onnx", marker = "extra == 'tts'", specifier = ">=0.5.0" },
     { name = "numpy", marker = "extra == 'audio'", specifier = ">=2.5.1" },
-    { name = "nvidia-cublas-cu12", specifier = ">=12.9.2.10" },
-    { name = "onnxruntime", specifier = ">=1.27.0" },
+    { name = "numpy", marker = "extra == 'wakeword'", specifier = ">=2.5.1" },
+    { name = "nvidia-cublas-cu12", marker = "extra == 'cuda'", specifier = ">=12.9.2.10" },
     { name = "onnxruntime", marker = "extra == 'audio'", specifier = ">=1.27.0" },
-    { name = "openai", specifier = ">=2.46.0" },
+    { name = "openai", marker = "extra == 'openai'", specifier = ">=2.46.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "pytest-asyncio", specifier = ">=1.4.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.1.1" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4.0" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
-    { name = "pyttsx3", specifier = ">=2.99" },
-    { name = "scipy", specifier = ">=1.18.0" },
-    { name = "sounddevice", specifier = ">=0.5.5" },
+    { name = "pyttsx3", marker = "extra == 'tts'", specifier = ">=2.99" },
+    { name = "scipy", marker = "extra == 'audio'", specifier = ">=1.18.0" },
     { name = "sounddevice", marker = "extra == 'audio'", specifier = ">=0.5.5" },
+    { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2025.1" },
 ]
-provides-extras = ["audio", "wakeword"]
+provides-extras = ["audio", "wakeword", "stt", "tts", "openai", "anthropic", "web", "cuda", "dev"]
 
 [[package]]
 name = "certifi"
@@ -4687,6 +4699,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/55/e3/70399cb7dd41c10ac53367ae42139cf4b1ca5f36bb3dc6c9d33acdb43655/typing_inspection-0.4.2.tar.gz", hash = "sha256:ba561c48a67c5958007083d386c3295464928b01faa735ab8547c5692e87f464", size = 75949, upload-time = "2025-10-01T02:14:41.687Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/dc/9b/47798a6c91d8bdb567fe2698fe81e0c6b7cb7ef4d13da4114b41d239f65d/typing_inspection-0.4.2-py3-none-any.whl", hash = "sha256:4ed1cacbdc298c220f1bd249ed5287caa16f34d44ef4e9c3d0cbad5b521545e7", size = 14611, upload-time = "2025-10-01T02:14:40.154Z" },
+]
+
+[[package]]
+name = "tzdata"
+version = "2026.6"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/29/6a1391d31cd00ff9e927215a224a880e1e84e826b64ba80a499e51c074d8/tzdata-2026.6.tar.gz", hash = "sha256:85d2cd9c09f81f0bb29db27759fc83af4f1e620efb814f8c5bf8b4cc4feece6d", size = 201017, upload-time = "2026-10-28T09:57:09.137Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl", hash = "sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec", size = 348210, upload-time = "2026-10-28T09:57:07.276Z" },
 ]
 
 [[package]]
