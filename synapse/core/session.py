@@ -1,8 +1,10 @@
 import asyncio
 import json
 import os
+import re
 import uuid
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Type, TypeVar
+from pydantic import BaseModel, ValidationError
 
 from synapse.config import SynapseConfig
 from synapse.core.blackboard import SessionBlackboard
@@ -13,6 +15,7 @@ from synapse.core.global_memory import (
     MemoryCompactor,
     SessionSummarizer,
 )
+from synapse.core.governance import BudgetGuard, CheckpointManager, MiddlewarePipeline
 from synapse.core.memory import Memory
 from synapse.core.multi_agent import AgentBroker, AgentMessage, SubagentManager
 from synapse.core.persistent_memory import SQLiteMemory
@@ -71,6 +74,8 @@ class AgentSession:
         broker: Optional[AgentBroker] = None,
         model_catalog: Optional[ModelCatalog] = None,
         blackboard: Optional[SessionBlackboard] = None,
+        middleware: Optional[MiddlewarePipeline] = None,
+        budget_guard: Optional[BudgetGuard] = None,
         max_iterations: Optional[int] = None,
         config: Optional[SynapseConfig] = None,
     ) -> None:
@@ -96,6 +101,9 @@ class AgentSession:
         self.model_catalog: ModelCatalog = model_catalog or ModelCatalog(self.config)
         self.broker: AgentBroker = broker or AgentBroker()
         self.blackboard: SessionBlackboard = blackboard or SessionBlackboard(event_bus=self.event_bus)
+        self.middleware: MiddlewarePipeline = middleware or MiddlewarePipeline()
+        self.budget: BudgetGuard = budget_guard or BudgetGuard.from_config(self.config)
+        self.checkpoints: CheckpointManager = CheckpointManager()
         self.subagents: SubagentManager = SubagentManager(self)
         self.background_tasks: BackgroundTaskManager = BackgroundTaskManager(self)
         self._auto_wake_tasks: List[asyncio.Task] = []
@@ -217,6 +225,8 @@ class AgentSession:
             tool_registry=self.registry,
             stt_adapter=stt_adapter,
             tts_adapter=tts_adapter,
+            middleware=self.middleware,
+            budget_guard=self.budget,
             max_iterations=max_iterations or self.config.max_agentic_iterations,
             config=self.config,
         )
@@ -438,6 +448,81 @@ class AgentSession:
         tail = splitter.flush()
         if tail:
             yield tail
+
+    @staticmethod
+    def _extract_json_block(text: str) -> str:
+        cleaned = text.strip()
+        fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE)
+        if fenced:
+            return fenced.group(1).strip()
+        return cleaned
+
+    async def chat_structured(
+        self,
+        user_input: str,
+        schema: Type[BaseModel],
+        *,
+        max_retries: Optional[int] = None,
+    ) -> Any:
+        """
+        Generate and validate a Pydantic-schema-constrained structured output,
+        with automatic repair retries on JSON/validation errors.
+        """
+        retries = (
+            max_retries
+            if max_retries is not None
+            else self.config.structured_output_max_retries
+        )
+        json_schema = json.dumps(schema.model_json_schema(), indent=2)
+        prompt = (
+            f"{user_input}\n\n"
+            f"Respond ONLY with valid JSON conforming to this JSON Schema:\n{json_schema}"
+        )
+        last_error: Optional[Exception] = None
+        for attempt in range(retries + 1):
+            raw = await self.chat(prompt, agentic_mode=False)
+            candidate = self._extract_json_block(raw)
+            try:
+                data = json.loads(candidate)
+                return schema.model_validate(data)
+            except (json.JSONDecodeError, ValidationError) as exc:
+                last_error = exc
+                if attempt < retries:
+                    prompt = (
+                        f"Your previous JSON output failed validation with error:\n{exc}\n\n"
+                        f"Please return ONLY corrected valid JSON matching the schema:\n{json_schema}"
+                    )
+        assert last_error is not None
+        raise ValueError(f"Structured output validation failed after {retries + 1} attempts: {last_error}") from last_error
+
+    def checkpoint(self, label: str = "") -> str:
+        """Capture a snapshot of conversation history and shared blackboard state."""
+        return self.checkpoints.create(
+            label=label or f"checkpoint-{len(self.checkpoints.list_checkpoints()) + 1}",
+            messages=self.memory.get_messages(),
+            blackboard=self.blackboard.snapshot(),
+        )
+
+    def list_checkpoints(self) -> List[Dict[str, Any]]:
+        return self.checkpoints.list_checkpoints()
+
+    async def rewind(self, checkpoint_id: str) -> Dict[str, Any]:
+        """Time-travel rollback of conversation memory and blackboard to a saved checkpoint."""
+        snap = self.checkpoints.get(checkpoint_id)
+        self.memory.clear()
+        for msg in snap.messages:
+            self.memory.add_message(
+                msg["role"],
+                msg.get("content", ""),
+                tool_calls=msg.get("tool_calls"),
+                tool_call_id=msg.get("tool_call_id"),
+            )
+        self.blackboard.restore(snap.blackboard)
+        meta = snap.metadata()
+        await self.event_bus.emit(
+            "on_session_rewound", {"session_id": self.session_id, **meta}
+        )
+        return meta
 
     async def process_audio(
         self,

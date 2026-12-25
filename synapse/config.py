@@ -81,6 +81,14 @@ class SynapseConfig:
     summarizer_agent_name: str = "summarizer"
     compactor_agent_name: str = "compactor"
 
+    # Structured Output & Budget Guard Defaults
+    structured_output_max_retries: int = 1
+    budget_max_tokens: Optional[int] = None
+    budget_max_tool_calls: Optional[int] = None
+    budget_max_cost_usd: Optional[float] = None
+    budget_cost_per_1k_prompt_tokens: float = 0.0
+    budget_cost_per_1k_completion_tokens: float = 0.0
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 

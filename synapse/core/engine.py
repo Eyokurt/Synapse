@@ -6,6 +6,7 @@ import numpy as np
 
 from synapse.core.memory import Memory
 from synapse.core.event_bus import EventBus
+from synapse.core.governance import BudgetExceededError, BudgetGuard, MiddlewarePipeline
 from synapse.tools.registry import ToolRegistry
 from synapse.llm.base import BaseLLMAdapter
 from synapse.config import SynapseConfig, default_config
@@ -29,6 +30,8 @@ class AgentEngine:
         tool_registry: ToolRegistry,
         stt_adapter: Optional["BaseSTTAdapter"] = None,
         tts_adapter: Optional["BaseTTSAdapter"] = None,
+        middleware: Optional[MiddlewarePipeline] = None,
+        budget_guard: Optional[BudgetGuard] = None,
         max_iterations: Optional[int] = None,
         config: Optional[SynapseConfig] = None,
     ) -> None:
@@ -39,8 +42,22 @@ class AgentEngine:
         self.tool_registry = tool_registry
         self.stt_adapter = stt_adapter
         self.tts_adapter = tts_adapter
+        self.middleware = middleware
+        self.budget_guard = budget_guard
         self.agentic_mode = False
         self.max_iterations = max_iterations or self.config.max_agentic_iterations
+
+    async def _enforce_budget(self) -> None:
+        if self.budget_guard is None:
+            return
+        try:
+            self.budget_guard.check_limits()
+        except BudgetExceededError as exc:
+            await self.event_bus.emit(
+                "on_budget_exceeded",
+                {"error": str(exc), **self.budget_guard.get_summary()},
+            )
+            raise
 
     async def process(self, user_input: str, agentic_mode: bool = False) -> str:
         self.agentic_mode = agentic_mode
@@ -48,10 +65,24 @@ class AgentEngine:
             return await self._run_agentic_loop(user_input)
 
         t0 = time.perf_counter()
+        await self._enforce_budget()
         self.memory.add_message("user", user_input)
 
         messages = self.memory.get_messages()
-        response = await self.llm.generate(messages=messages)
+        if self.middleware is not None:
+            messages = await self.middleware.run_before_llm_call(messages)
+        try:
+            response = await self.llm.generate(messages=messages)
+        except Exception as exc:
+            if self.middleware is not None:
+                await self.middleware.run_on_error(exc)
+            raise
+        if self.middleware is not None:
+            response = await self.middleware.run_after_llm_call(response)
+
+        if self.budget_guard is not None:
+            self.budget_guard.record_usage(response.usage)
+            await self._enforce_budget()
 
         response_text = response.content or ""
         self.memory.add_message("assistant", response_text)
@@ -76,9 +107,12 @@ class AgentEngine:
         """Stream response tokens live, emitting `on_token`, `on_response`, and `on_telemetry` (with TTFT)."""
         t0 = time.perf_counter()
         ttft_ms: Optional[float] = None
+        await self._enforce_budget()
 
         self.memory.add_message("user", user_input)
         messages = self.memory.get_messages()
+        if self.middleware is not None:
+            messages = await self.middleware.run_before_llm_call(messages)
 
         chunks: List[str] = []
         async for token in self.llm.generate_stream(messages=messages):
@@ -141,16 +175,30 @@ class AgentEngine:
         last_model: Optional[str] = None
 
         for _ in range(self.max_iterations):
+            await self._enforce_budget()
             messages = self.memory.get_messages()
+            if self.middleware is not None:
+                messages = await self.middleware.run_before_llm_call(messages)
             tools = self.tool_registry.get_schemas()
 
-            response = await self.llm.generate(messages=messages, tools=tools)
+            try:
+                response = await self.llm.generate(messages=messages, tools=tools)
+            except Exception as exc:
+                if self.middleware is not None:
+                    await self.middleware.run_on_error(exc)
+                raise
+            if self.middleware is not None:
+                response = await self.middleware.run_after_llm_call(response)
+
             if response.model:
                 last_model = response.model
             if response.usage:
                 has_usage = True
                 for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
                     total_usage[k] += int(response.usage.get(k, 0))
+                if self.budget_guard is not None:
+                    self.budget_guard.record_usage(response.usage)
+                    await self._enforce_budget()
 
             response_text = response.content or ""
             self.memory.add_message("assistant", response_text, tool_calls=response.tool_calls)
@@ -185,6 +233,9 @@ class AgentEngine:
                 except json.JSONDecodeError:
                     args = {}
 
+                if self.budget_guard is not None:
+                    self.budget_guard.record_tool_call(1)
+                    await self._enforce_budget()
                 t_tool = time.perf_counter()
                 ok = True
                 try:
@@ -195,6 +246,10 @@ class AgentEngine:
                     ok = False
                     result_str = f"Error: {str(e)}"
                     logger.error(f"Tool {name} failed: {e}")
+                    if self.middleware is not None:
+                        await self.middleware.run_on_error(e)
+                if self.middleware is not None:
+                    result_str = await self.middleware.run_before_tool_result(name, result_str)
                 tool_timings.append(
                     {
                         "tool": name,
