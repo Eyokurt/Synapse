@@ -23,9 +23,12 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 import numpy as np
 from dotenv import load_dotenv
 
+from pydantic import BaseModel
+
 from synapse.audio.utils import SentenceStreamSplitter, calibrate_noise_floor, compute_rms
 from synapse.audio.voice_session import VoiceSession
 from synapse.config import SynapseConfig
+from synapse.core.governance import BudgetExceededError
 from synapse.core.security import (
     ApprovalAction,
     ApprovalDecision,
@@ -148,7 +151,7 @@ class _MockPlayer:
 
 
 async def run_automated_scenario() -> None:
-    print("\n=== Synapse Full-Feature Automated Verification (7 Stages) ===\n")
+    print("\n=== Synapse Full-Feature Automated Verification (11 Stages) ===\n")
     with tempfile.TemporaryDirectory(prefix="synapse_e2e_") as tmp:
         root = Path(tmp)
         data_dir = root / ".synapse"
@@ -165,7 +168,7 @@ async def run_automated_scenario() -> None:
         if tail:
             parts.append(tail)
         assert parts == ["Version 2.5 is ready.", "Next sentence!"]
-        print(f"[PASS 1/7] Audio Calibration (min_rms={cal['recommended_min_rms']}) & SentenceStreamSplitter")
+        print(f"[PASS 1/11] Audio Calibration (min_rms={cal['recommended_min_rms']}) & SentenceStreamSplitter")
 
         # Stage 2: LLM Fallback + Retry
         cfg = SynapseConfig(llm_max_retries=1, llm_retry_base_delay_sec=0.0, voice_min_sentence_chars=8)
@@ -177,7 +180,7 @@ async def run_automated_scenario() -> None:
         )
         r = await resilient_llm.generate([{"role": "user", "content": "ping"}])
         assert r.content == "Backup provider responded cleanly." and fallbacks == [(0, 1)]
-        print("[PASS 2/7] FallbackLLMAdapter retry + provider failover")
+        print("[PASS 2/11] FallbackLLMAdapter retry + provider failover")
 
         # Stage 3: VoiceSession + Sentence-Level Streaming TTS + Barge-In
         tts = _MockTTS()
@@ -196,7 +199,7 @@ async def run_automated_scenario() -> None:
             assert len(spoken) == 2 and player.played == 2
             await vs.interrupt()
             assert len(barge_events) >= 1 and player.stopped >= 1
-        print(f"[PASS 3/7] VoiceSession Streaming TTS ({len(spoken)} sentences) & Barge-In")
+        print(f"[PASS 3/11] VoiceSession Streaming TTS ({len(spoken)} sentences) & Barge-In")
 
         # Stage 4-7: MCP Client + Structured Approval API + Subagent Delegation + Telemetry
         store = SynapseStore(str(data_dir))
@@ -242,7 +245,7 @@ async def run_automated_scenario() -> None:
             # Stage 4: MCP discovery & execution
             mcp_res = await session.registry.execute("demo_add_numbers", a=19, b=23)
             assert mcp_res == "MCP sum = 42"
-            print(f"[PASS 4/7] MCP Client stdio discovery & execution ({mcp_res})")
+            print(f"[PASS 4/11] MCP Client stdio discovery & execution ({mcp_res})")
 
             # Stage 5: Structured Approval API (deny -> allow_session)
             target_file = str(root / "approval_test.txt")
@@ -255,7 +258,7 @@ async def run_automated_scenario() -> None:
             await session.registry.execute("write_file", filepath=target_file, content="allowed-2")
             assert Path(target_file).read_text(encoding="utf-8") == "allowed-2"
             assert approval_log == ["write_file:deny", "write_file:allow_session"]
-            print(f"[PASS 5/7] Structured Approval API ({approval_log})")
+            print(f"[PASS 5/11] Structured Approval API ({approval_log})")
 
             # Stage 6: Subagent Delegation
             sub_reply = await session.spawn_subagent(
@@ -263,16 +266,96 @@ async def run_automated_scenario() -> None:
             )
             assert sub_reply == "Backup provider responded cleanly."
             assert subagent_log == ["read_only"]
-            print("[PASS 6/7] Isolated Subagent Delegation (read_only)")
+            print("[PASS 6/11] Isolated Subagent Delegation (read_only)")
 
             # Stage 7: Telemetry (agentic + stream)
             await session.chat("Hello telemetry", agentic_mode=False)
             _ = [t async for t in session.chat_stream("Stream telemetry")]
             assert any(t["mode"] == "chat" and t["usage"].get("total_tokens") == 50 for t in telemetry_log)
             assert any(t["mode"] == "stream" and t["ttft_ms"] >= 0 for t in telemetry_log)
-            print(f"[PASS 7/7] Telemetry events captured ({len(telemetry_log)} events)")
+            print(f"[PASS 7/11] Telemetry events captured ({len(telemetry_log)} events)")
 
-    print("\nALL 7 STAGES PASSED SUCCESSFULLY!\n")
+            # Stage 8: Parallel Background Subagents + Config-Driven Model Catalog + Inbox
+            cfg.models = {
+                "fast": {"provider": "mock", "model": "gpt-4o-mini", "mock_response": "fast-worker-done"},
+                "blocked": {"provider": "mock", "model": "o3-pro", "mock_response": "nope"},
+            }
+            cfg.allowed_subagent_models = ["fast"]
+            from synapse.llm.model_registry import ModelCatalog
+            session.model_catalog = ModelCatalog(cfg)
+            sid1 = await session.spawn_background_subagent("task 1", role="w1", model="fast")
+            sid2 = await session.spawn_background_subagent("task 2", role="w2", model="fast")
+            try:
+                await session.spawn_background_subagent("task 3", model="blocked")
+                raise AssertionError("Expected disallowed model PermissionError")
+            except PermissionError:
+                pass
+            await asyncio.gather(session.subagents.wait(sid1), session.subagents.wait(sid2))
+            assert len(session.get_subagent_messages(sid1)) >= 2
+            inbox = session.drain_inbox()
+            assert len([m for m in inbox if m["kind"] == "completion"]) == 2
+            print("[PASS 8/11] Parallel Background Subagents, ModelCatalog allowlist & Broker Inbox")
+
+            # Stage 9: Shared Blackboard + BackgroundTaskManager + Unified Event Stream (SSE)
+            stop_ev = asyncio.Event()
+            sse_out: List[str] = []
+
+            async def _collect():
+                async for ev in session.stream_events(output_format="sse", stop_event=stop_ev):
+                    sse_out.append(ev)
+
+            collector = asyncio.create_task(_collect())
+            await asyncio.sleep(0.02)
+            await session.blackboard.set_state("stage", "9", author=session.session_id)
+            session.set_permission(PermissionLevel.WORKSPACE_SAFE)
+            bg_id = await session.start_background_command(
+                f'"{sys.executable}" -c "print(\'bg-ok\')"', name="quick-bg"
+            )
+            bg_stat = await session.background_tasks.wait(bg_id, timeout=5.0)
+            assert bg_stat["status"] == "completed"
+            await asyncio.sleep(0.05)
+            stop_ev.set()
+            await collector
+            assert any("event: on_blackboard_updated" in s for s in sse_out)
+            print(f"[PASS 9/11] SessionBlackboard, BackgroundTaskManager & Unified SSE Stream ({len(sse_out)} events)")
+
+            # Stage 10: Checkpoint & Time-Travel Rollback + MiddlewarePipeline
+            chk_id = session.checkpoint("before-branch")
+            await session.blackboard.set_state("stage", "mutated")
+            await session.rewind(chk_id)
+            assert session.blackboard.get_state("stage") == "9"
+            session.middleware.add_after_llm_call(
+                lambda r: LLMResponse(content=f"[mw] {r.content}", usage=r.usage, model=r.model)
+            )
+            mw_reply = await session.chat("mw test", agentic_mode=False)
+            assert mw_reply.startswith("[mw] ")
+            print("[PASS 10/11] Checkpoint/Rewind & Lifecycle MiddlewarePipeline")
+
+            # Stage 11: Structured Output (Pydantic) & BudgetGuard
+            class _MiniSchema(BaseModel):
+                ok: bool
+                score: int
+
+            class _JsonLLM(BaseLLMAdapter):
+                async def generate(self, messages, tools=None) -> LLMResponse:
+                    return LLMResponse(
+                        content='{"ok": true, "score": 99}',
+                        usage={"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250},
+                    )
+
+            budget_cfg = SynapseConfig(budget_max_tokens=100)
+            async with AgentSession(llm=_JsonLLM(), cwd=str(root), enable_terminal_tool=False) as s_ok:
+                parsed = await s_ok.chat_structured("return json", _MiniSchema)
+                assert parsed.ok is True and parsed.score == 99
+            async with AgentSession(llm=_JsonLLM(), cwd=str(root), enable_terminal_tool=False, config=budget_cfg) as s_lim:
+                try:
+                    await s_lim.chat("over budget", agentic_mode=False)
+                    raise AssertionError("Expected BudgetExceededError")
+                except BudgetExceededError:
+                    pass
+            print("[PASS 11/11] Structured Output (Pydantic) & BudgetGuard")
+
+    print("\nALL 11 STAGES PASSED SUCCESSFULLY!\n")
 
 
 async def run_interactive_environment() -> None:
