@@ -74,4 +74,4 @@ Centrumlib/
 ```
 
 ## License
-MIT License
+Apache License 2.0 (attribution required — see [LICENSE](LICENSE) and [NOTICE](NOTICE))
