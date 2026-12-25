@@ -54,6 +54,8 @@ class AgentSession:
         security_config: Optional[SecurityConfig] = None,
         approval_callback: Optional[ApprovalCallback] = None,
         summarizer_llm: Optional[BaseLLMAdapter] = None,
+        stt_adapter: Optional[Any] = None,
+        tts_adapter: Optional[Any] = None,
         max_iterations: Optional[int] = None,
         config: Optional[SynapseConfig] = None,
     ) -> None:
@@ -165,11 +167,16 @@ class AgentSession:
 
         self.registry.before_execute = self._guard_tool_call
 
+        self.stt_adapter = stt_adapter
+        self.tts_adapter = tts_adapter
+
         self.engine = AgentEngine(
             llm=llm,
             memory=self.memory,
             event_bus=self.event_bus,
             tool_registry=self.registry,
+            stt_adapter=stt_adapter,
+            tts_adapter=tts_adapter,
             max_iterations=max_iterations or self.config.max_agentic_iterations,
             config=self.config,
         )
@@ -327,6 +334,32 @@ class AgentSession:
         await self.compact()
         async for token in self.engine.process_stream(user_input):
             yield token
+
+    async def chat_stream_sentences(self, user_input: str) -> AsyncIterator[str]:
+        """Stream complete sentences ready for low-latency TTS synthesis."""
+        from synapse.audio.utils import SentenceStreamSplitter
+
+        splitter = SentenceStreamSplitter(
+            delimiters=self.config.voice_sentence_delimiters,
+            min_chars=self.config.voice_min_sentence_chars,
+        )
+        async for token in self.chat_stream(user_input):
+            for sentence in splitter.push(token):
+                yield sentence
+        tail = splitter.flush()
+        if tail:
+            yield tail
+
+    async def process_audio(
+        self,
+        audio_data: Any,
+        sample_rate: Optional[int] = None,
+        agentic_mode: bool = True,
+    ):
+        """Run STT -> AgentEngine -> optional TTS directly on this session."""
+        await self.compact()
+        sr = sample_rate or self.config.audio_sample_rate
+        return await self.engine.process_audio(audio_data, sr, agentic_mode=agentic_mode)
 
     async def close(self) -> None:
         """Summarize into global memory (if enabled) and cleanly close terminal & DB resources."""

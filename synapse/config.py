@@ -24,8 +24,18 @@ class SynapseConfig:
     # Audio & VAD Defaults
     audio_sample_rate: int = 16000
     audio_chunk_duration_ms: int = 32  # 512 samples @ 16kHz
+    audio_input_device: Optional[int] = None
+    audio_output_device: Optional[int] = None
     vad_speech_threshold: float = 0.5
     vad_silence_duration_ms: int = 1500
+
+    # VoiceSession, Streaming TTS, Barge-In & Calibration Defaults
+    voice_barge_in_enabled: bool = True
+    voice_streaming_tts_enabled: bool = True
+    voice_sentence_delimiters: List[str] = field(default_factory=lambda: [".", "!", "?", "\n"])
+    voice_min_sentence_chars: int = 12
+    voice_calibration_duration_sec: float = 2.0
+    voice_calibration_rms_multiplier: float = 2.5
 
     # Wakeword / KWS Defaults
     wakeword_threshold: float = 0.75
