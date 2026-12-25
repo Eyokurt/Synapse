@@ -1,28 +1,64 @@
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List
+
 
 @dataclass
 class SynapseConfig:
     """
-    Centralized Configuration Object for Synapse Framework.
-    Allows easy overriding of default parameters across the entire framework.
+    Centralized, JSON-serializable Configuration Object for Synapse Framework.
+    No behavioral constant should be hardcoded in sessions, tools, or engines;
+    override via <data_dir>/config.json, session.json, or SynapseConfig(...).
     """
-    
-    # Core Engine
+
+    # Core Engine & Agent Defaults
+    default_agent: str = "default"
     max_agentic_iterations: int = 10
-    
+
     # LLM Defaults
     default_openai_model: str = "gpt-4o-mini"
     default_anthropic_model: str = "claude-3-haiku-20240307"
     default_ollama_model: str = "llama3"
     default_ollama_base_url: str = "http://localhost:11434/v1"
-    
-    # Audio Processing Defaults
+
+    # Audio & VAD Defaults
     audio_sample_rate: int = 16000
-    audio_chunk_duration_ms: int = 32 # Silero VAD expects 512 samples at 16kHz (32ms)
+    audio_chunk_duration_ms: int = 32  # 512 samples @ 16kHz
     vad_speech_threshold: float = 0.5
-    vad_silence_duration_ms: int = 1500  # Time in MS of silence before triggering end of speech
+    vad_silence_duration_ms: int = 1500
+
+    # Wakeword / KWS Defaults
+    wakeword_threshold: float = 0.75
+    wakeword_cooldown_sec: float = 1.5
+    wakeword_listen_timeout_ms: int = 5000
+    wakeword_min_rms: float = 80.0
+    wakeword_window_seconds: float = 1.0
+    wakeword_inference_stride_samples: int = 1280
+    wakeword_mfe_num_filters: int = 40
+    wakeword_mfe_fft_length: int = 256
+    wakeword_mfe_noise_floor_db: float = -52.0
+    wakeword_mfe_pre_emphasis: float = 0.98
+    wakeword_agc_target_peak: float = 0.8
+    wakeword_agc_max_gain: float = 10.0
+
+    # Session Terminal Defaults
+    terminal_default_timeout_sec: float = 30.0
+    terminal_max_output_chars: int = 8000
+
+    # File System Tool Defaults
+    fs_skip_dirs: List[str] = field(
+        default_factory=lambda: [".git", ".venv", "__pycache__", ".pytest_cache", "node_modules"]
+    )
+    fs_default_max_results: int = 30
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "SynapseConfig":
+        valid_fields = cls.__dataclass_fields__.keys()
+        filtered = {k: v for k, v in data.items() if k in valid_fields}
+        return cls(**filtered)
+
 
 # Global default config instance
-# Users can modify this singleton or instantiate their own.
 default_config = SynapseConfig()

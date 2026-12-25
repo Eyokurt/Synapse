@@ -6,6 +6,7 @@ class ToolRegistry:
     def __init__(self) -> None:
         self.tools: Dict[str, Callable[..., Any]] = {}
         self.tool_descriptions: Dict[str, str] = {}
+        self.before_execute: Optional[Callable[[str, Dict[str, Any]], Any]] = None
 
     def register(self, func: Callable[..., Any], description: Optional[str] = None) -> Callable[..., Any]:
         self.tools[func.__name__] = func
@@ -26,6 +27,16 @@ class ToolRegistry:
     async def execute(self, name: str, **kwargs: Any) -> Any:
         if name not in self.tools:
             raise ValueError(f"Tool {name} not found")
+        if self.before_execute is not None:
+            guard = self.before_execute(name, kwargs)
+            if inspect.isawaitable(guard):
+                guard = await guard
+            if isinstance(guard, tuple):
+                allowed, reason = guard
+                if not allowed:
+                    raise PermissionError(reason)
+            elif guard is False:
+                raise PermissionError(f"Execution of tool '{name}' was denied.")
         func = self.tools[name]
         if inspect.iscoroutinefunction(func):
             return await func(**kwargs)

@@ -1,3 +1,10 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["synapse"]
+
 [project]
 name = "centrumlib"
 version = "0.1.0"
@@ -28,4 +35,7 @@ audio = [
     "numpy>=2.5.1",
     "onnxruntime>=1.27.0",
     "sounddevice>=0.5.5",
+]
+wakeword = [
+    "ai-edge-litert>=2.0.0",
 ]
