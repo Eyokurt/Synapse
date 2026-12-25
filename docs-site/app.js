@@ -13,7 +13,6 @@
   };
 
   var els = {
-    versionBadge: document.getElementById('version-badge'),
     brandLink: document.getElementById('brand-link'),
     searchInput: document.getElementById('docs-search'),
     searchClearBtn: document.getElementById('search-clear-btn'),
@@ -659,13 +658,15 @@
       return false;
     }
 
-    state.docs = payload;
-    state.sections = payload.sections;
-    state.filteredSections = payload.sections.slice();
-
-    if (payload.version) {
-      els.versionBadge.textContent = 'v' + String(payload.version).replace(/^v/i, '');
+    var sections = payload.sections.slice();
+    if (window.SYNAPSE_CHANGELOG && window.SYNAPSE_CHANGELOG.id) {
+      sections = sections.filter(function (s) { return s.id !== window.SYNAPSE_CHANGELOG.id; });
+      sections.push(window.SYNAPSE_CHANGELOG);
     }
+
+    state.docs = payload;
+    state.sections = sections;
+    state.filteredSections = sections.slice();
 
     els.brandLink.href = '#' + encodeURIComponent(state.sections[0].id);
     handleRouteChange();
